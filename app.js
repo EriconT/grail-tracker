@@ -2,6 +2,15 @@
    GRAIL TRACKER APPLICATION LOGIC
    ========================================================================== */
 
+import {
+  initializeApp, initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, onAuthStateChanged,
+  signInWithEmailAndPassword, sendPasswordResetEmail, signOut, connectAuthEmulator,
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
+  collection, doc, query, where, onSnapshot, updateDoc, serverTimestamp, writeBatch, getDocFromServer
+} from "./vendor/firebase.js";
+import { firebaseConfig } from "./firebase-config.js";
+import { createIcons } from "./vendor/lucide.js";
+
 // Capture Console Logs for On-Device Debugging
 const DEBUG_LOGS = [];
 const originalLog = console.log;
@@ -11,7 +20,11 @@ const originalWarn = console.warn;
 function addDebugLog(type, ...args) {
   const msg = args.map(arg => {
     if (arg instanceof Error) return `${arg.message}\n${arg.stack}`;
-    return typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+    try {
+      return typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+    } catch (e) {
+      return String(arg); // circular objects
+    }
   }).join(' ');
   DEBUG_LOGS.push(`[${type}] ${new Date().toLocaleTimeString()}: ${msg}`);
   if (DEBUG_LOGS.length > 50) DEBUG_LOGS.shift();
@@ -42,7 +55,6 @@ window.onerror = function(message, source, lineno, colno, error) {
 window.onunhandledrejection = function(event) {
   console.error(`Promise Rejection: ${event.reason}`);
 };
-
 
 // 1. Curated Watch Catalog (Autopopulate Database)
 const CURATED_CATALOG = [
@@ -174,21 +186,35 @@ const CURATED_CATALOG = [
   }
 ];
 
-// Default Public Exhibition Gist ID (used when no private Gist ID is configured in settings)
-const DEFAULT_GIST_ID = "a23fffd73a6dab23120b53edf0fe14bf";
+// The Gist that held the collection before Firebase. Only used to prefill the import field.
+const OLD_GIST_ID = "a23fffd73a6dab23120b53edf0fe14bf";
+const OLD_GIST_FILE = "grail_tracker_watches.json";
+const OLD_STORAGE_KEY = "grail_tracker_state";
+
+const VIEW_MODE_KEY = "grail_tracker_view";
+
+const NO_IMAGE = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400"><rect width="600" height="400" fill="#0d111c"/><text x="300" y="208" fill="#8d8878" font-family="sans-serif" font-size="26" text-anchor="middle">No image</text></svg>');
 
 // 2. Application State
-let STATE = {
-  watches: [],
-  lastUpdated: 0,
-  settings: {
-    githubPat: "",
-    gistId: "",
-    autoSync: true
-  },
-  theme: "auto", // 'auto', 'light', or 'dark'
-  viewMode: "grid" // 'grid' or 'list'
+// Each watch is one Firestore document in "grails". Names starting with "_" are internal.
+const TEXT_FIELDS = ["brand", "model", "ref", "dial", "lug", "movement", "strap", "image", "status", "website", "notes"];
+
+const STATE = {
+  watches: [],       // everything not deleted
+  deleted: [],       // owner only
+  isOwner: false,
+  hasLoaded: false,
+  fromServer: false, // false while only the copy on this device is known
+  loadError: "",
+  viewMode: "grid"   // 'grid' or 'list'
 };
+
+let auth = null;
+let db = null;
+let unsubscribe = null;
+let authRun = 0;
+let inspectedId = null;
+let editOriginal = null; // the watch as it was when the edit form opened
 
 // 3. UI Selectors
 const DOM = {
@@ -210,8 +236,6 @@ const DOM = {
   btnEmptyAdd: document.getElementById("btn-empty-add"),
   btnLoadDemo: document.getElementById("btn-load-demo"),
   btnSettings: document.getElementById("btn-settings"),
-  btnThemeToggle: document.getElementById("btn-theme-toggle"),
-  btnSyncNow: document.getElementById("btn-sync-now"),
   btnCancelWatch: document.getElementById("btn-cancel-watch"),
   btnCloseWatchModal: document.getElementById("btn-close-watch-modal"),
   btnCloseSettingsModal: document.getElementById("btn-close-settings-modal"),
@@ -246,14 +270,7 @@ const DOM = {
   watchNotes: document.getElementById("watch-notes"),
   
   // Settings fields
-  settingsPat: document.getElementById("settings-pat"),
-  settingsGistId: document.getElementById("settings-gist-id"),
-  settingsAutoSync: document.getElementById("settings-auto-sync"),
-  btnSaveSettings: document.getElementById("btn-save-settings"),
-  btnCreateGist: document.getElementById("btn-create-gist"),
   btnExportJson: document.getElementById("btn-export-json"),
-  importJsonFile: document.getElementById("import-json-file"),
-  btnClearAll: document.getElementById("btn-clear-all"),
   
   // Inspect details
   inspectBrand: document.getElementById("inspect-brand"),
@@ -283,431 +300,284 @@ const DOM = {
   footerSyncMsg: document.getElementById("footer-sync-msg"),
   toastContainer: document.getElementById("toast-container"),
 
-  // Cloud Sync Diagnostics
-  diagLocalCount: document.getElementById("diag-local-count"),
-  diagLocalTime: document.getElementById("diag-local-time"),
-  diagCloudCount: document.getElementById("diag-cloud-count"),
-  diagCloudTime: document.getElementById("diag-cloud-time"),
-  diagMsgBox: document.getElementById("diag-msg-box"),
-  btnDiagPull: document.getElementById("btn-diag-pull"),
-  btnDiagPush: document.getElementById("btn-diag-push"),
-  btnDiagMerge: document.getElementById("btn-diag-merge"),
-  btnCopySyncLink: document.getElementById("btn-copy-sync-link"),
+  // Account
+  signInForm: document.getElementById("sign-in-form"),
+  signInEmail: document.getElementById("sign-in-email"),
+  signInPassword: document.getElementById("sign-in-password"),
+  signInMessage: document.getElementById("sign-in-message"),
+  btnSignIn: document.getElementById("btn-sign-in"),
+  btnResetPassword: document.getElementById("btn-reset-password"),
+  signedInPanel: document.getElementById("signed-in-panel"),
+  accountEmail: document.getElementById("account-email"),
+  notOwnerMessage: document.getElementById("not-owner-message"),
+  accountUid: document.getElementById("account-uid"),
+  btnSignOut: document.getElementById("btn-sign-out"),
+
+  // Import & recently deleted
+  importGistId: document.getElementById("import-gist-id"),
+  btnImportGist: document.getElementById("btn-import-gist"),
+  importJsonFile: document.getElementById("import-json-file"),
+  btnImportDevice: document.getElementById("btn-import-device"),
+  importDeviceInfo: document.getElementById("import-device-info"),
+  trashList: document.getElementById("trash-list"),
+
+  emptyTitle: document.getElementById("empty-title"),
+  emptyMessage: document.getElementById("empty-message"),
+  emptyActions: document.getElementById("empty-actions"),
   btnToggleDebug: document.getElementById("btn-toggle-debug")
 };
-
-// State key variables
-const STORAGE_KEY = "grail_tracker_state";
 
 // 4. Initialize App
 window.addEventListener("DOMContentLoaded", () => {
   console.log("App starting up...");
-  console.log("User agent:", navigator.userAgent);
-  console.log("Local storage exists:", !!localStorage.getItem(STORAGE_KEY));
-  
-  loadLocalState();
+  forgetOldCredentials();
 
-  // URL Query Sync Parameter check (e.g. ?gist=...&pat=...)
-  const urlParams = new URLSearchParams(window.location.search);
-  const urlGist = urlParams.get("gist");
-  const urlPat = urlParams.get("pat");
-
-  if (urlGist) {
-    console.log("Gist ID detected in URL parameters:", urlGist);
-    STATE.settings.gistId = urlGist;
-    if (urlPat) STATE.settings.githubPat = urlPat;
-    STATE.settings.autoSync = true;
-    saveLocalState();
-    window.history.replaceState({}, document.title, window.location.pathname);
-  }
-
-  initTheme();
-  updateAdminUI();
-  renderWatches();
+  document.documentElement.setAttribute("data-theme", "dark");
+  applyViewMode(localStorage.getItem(VIEW_MODE_KEY) === "list" ? "list" : "grid");
+  updateSyncUIStatus("syncing");
+  updateAccountUI(null);
   setupEventListeners();
-  
-  // Trigger auto sync on load (using private Gist ID or fallback DEFAULT_GIST_ID)
-  const activeGistId = STATE.settings.gistId || DEFAULT_GIST_ID;
-  if (activeGistId) {
-    console.log("Fetching remote collection for active Gist ID:", activeGistId);
-    syncWithGist(false, true); // force pull remote changes on load
-  } else {
-    updateSyncUIStatus("offline");
+  createIcons();
+
+  if (!firebaseConfig.apiKey) {
+    showLoadError("Firebase is not set up yet. Follow the steps in README.md.");
+    return;
   }
-  
-  // Initialize Lucide Icons
-  lucide.createIcons();
-  console.log("Initialization complete.");
+  // The default app name lets this app share its sign-in with Watch Collection when both are on the same site.
+  const app = initializeApp(firebaseConfig);
+  auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] });
+  db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+  if (firebaseConfig.useEmulators) { // local testing only
+    connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+    connectFirestoreEmulator(db, "127.0.0.1", 8080);
+  }
+  onAuthStateChanged(auth, onUserChanged);
 });
 
-// 5. Theme Handlers — Solely Dark Mode
-function initTheme() {
-  STATE.theme = "dark";
-  applyTheme("dark");
-}
-
-function applyTheme(theme) {
-  document.documentElement.setAttribute("data-theme", "dark");
-  document.body.setAttribute("data-theme", "dark");
-  localStorage.setItem("grail_tracker_theme", "dark");
-}
-
-function toggleTheme() {
-  applyTheme("dark");
-}
-
-// 6. Data Loaders & Caching
-function loadLocalState() {
-  const cached = localStorage.getItem(STORAGE_KEY);
-  if (cached) {
-    try {
-      const parsed = JSON.parse(cached);
-      STATE.watches = (parsed.watches && parsed.watches.length > 0) 
-        ? parsed.watches 
-        : JSON.parse(JSON.stringify(CURATED_CATALOG));
-      STATE.lastUpdated = parsed.lastUpdated || Date.now();
-      const loadedSettings = parsed.settings || {};
-      STATE.settings = {
-        githubPat: loadedSettings.githubPat || "",
-        gistId: loadedSettings.gistId || "",
-        autoSync: loadedSettings.autoSync !== false
-      };
-      STATE.viewMode = parsed.viewMode || "grid";
-      console.log(`Loaded cache: ${STATE.watches.length} watches, lastUpdated: ${STATE.lastUpdated}`);
-    } catch (e) {
-      console.error("Error parsing cache", e);
-      STATE.watches = JSON.parse(JSON.stringify(CURATED_CATALOG));
-      STATE.lastUpdated = Date.now();
-    }
-  } else {
-    STATE.watches = JSON.parse(JSON.stringify(CURATED_CATALOG));
-    STATE.lastUpdated = Date.now();
-    console.log("No cache found. Initialized Exhibition database with Curated Catalog.");
+// Earlier versions kept a GitHub token in local storage and in "sync links". Remove both.
+// The watches stored next to it stay, so the owner can still import them.
+function forgetOldCredentials() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.has("pat") || params.has("gist")) {
+    window.history.replaceState({}, document.title, window.location.pathname);
   }
-  
-  // Apply View Mode
-  if (STATE.viewMode === "list") {
-    DOM.watchesContainer.classList.remove("grid-view");
-    DOM.watchesContainer.classList.add("list-view");
-    DOM.viewGrid.classList.remove("active");
-    DOM.viewList.classList.add("active");
+  const old = readOldState();
+  if (old?.settings?.githubPat) {
+    delete old.settings.githubPat;
+    localStorage.setItem(OLD_STORAGE_KEY, JSON.stringify(old));
   }
 }
 
-function saveLocalState(updateTimestamp = false) {
-  if (updateTimestamp) {
-    STATE.lastUpdated = Date.now();
-  }
-  const serialized = JSON.stringify({
-    watches: STATE.watches,
-    lastUpdated: STATE.lastUpdated,
-    settings: STATE.settings,
-    viewMode: STATE.viewMode
-  });
-  localStorage.setItem(STORAGE_KEY, serialized);
-  
-  // Automatically trigger sync if autosync is active and in Owner Admin mode with PAT
-  const isAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  if (isAdmin && STATE.settings.githubPat && STATE.settings.autoSync) {
-    syncWithGist(true); // silent push update
-  }
-}
-
-// 7. Watch Database Syncing Engine (GitHub Gist API)
-async function syncWithGist(isSilentPush = false, forcePull = false) {
-  const userGistId = STATE.settings.gistId && STATE.settings.gistId.trim();
-  const activeGistId = userGistId || DEFAULT_GIST_ID;
-  const isAdmin = !!userGistId;
-  const { githubPat } = STATE.settings;
-  console.log(`syncWithGist triggered. silent: ${isSilentPush}, forcePull: ${forcePull}, activeGist: ${activeGistId}, isAdmin: ${isAdmin}`);
-
-  if (!activeGistId) {
-    console.log("Sync skipped: No Gist ID configured.");
-    updateSyncUIStatus("exhibition");
-    return;
-  }
-
-  let loaderToastId = null;
-  if (!isSilentPush && userGistId) {
-    loaderToastId = showToast("Syncing Database", "Connecting to GitHub Gist...", "loading");
-  }
-  if (userGistId) updateSyncUIStatus("syncing");
-
+function readOldState() {
   try {
-    // 1. Fetch remote content
-    console.log(`Fetching Gist ${activeGistId}...`);
-    const headers = {
-      "Accept": "application/vnd.github.v3+json"
-    };
-    if (githubPat && githubPat.trim()) {
-      headers["Authorization"] = `token ${githubPat.trim()}`;
-    }
-
-    const response = await fetch(`https://api.github.com/gists/${activeGistId}`, {
-      method: "GET",
-      headers: headers
-    });
-
-    console.log(`Gist fetch response: ${response.status} ${response.statusText}`);
-    if (!response.ok) {
-      if (response.status === 404) {
-        if (!userGistId) {
-          // Default fallback Gist ID returned 404 — operating in Exhibition Mode with Curated Catalog
-          console.log("Default Gist ID not found (404). Operating in Exhibition Mode with Curated Catalog.");
-          if (!STATE.watches || STATE.watches.length === 0) {
-            STATE.watches = JSON.parse(JSON.stringify(CURATED_CATALOG));
-          }
-          renderWatches();
-          if (loaderToastId) dismissToast(loaderToastId);
-          updateSyncUIStatus("exhibition");
-          return;
-        } else {
-          throw new Error("Specified Gist ID not found on GitHub (404). Please check your Gist ID in Settings.");
-        }
-      } else {
-        throw new Error(`GitHub API returned ${response.status}`);
-      }
-    }
-
-    const gistData = await response.json();
-    const fileName = "grail_tracker_watches.json";
-    
-    // Check if the file exists in the Gist
-    if (gistData.files && gistData.files[fileName]) {
-      const remoteData = JSON.parse(gistData.files[fileName].content);
-      const remoteTimestamp = remoteData.lastUpdated || 0;
-      const localTimestamp = STATE.lastUpdated || 0;
-      console.log(`Gist evaluation: remoteTime=${remoteTimestamp}, localTime=${localTimestamp}, remoteWatches=${remoteData.watches?.length || 0}`);
-
-      if (!isAdmin || forcePull || remoteTimestamp > localTimestamp || STATE.watches.length === 0) {
-        console.log("Decision: PULLING remote changes (exhibition gallery or remote is newer)");
-        // Pull changes
-        STATE.watches = remoteData.watches || [];
-        STATE.lastUpdated = remoteTimestamp;
-        
-        // Save local copy without triggering recursive save-syncs
-        const serialized = JSON.stringify({
-          watches: STATE.watches,
-          lastUpdated: STATE.lastUpdated,
-          settings: STATE.settings,
-          viewMode: STATE.viewMode
-        });
-        localStorage.setItem(STORAGE_KEY, serialized);
-        
-        renderWatches();
-        if (loaderToastId) dismissToast(loaderToastId);
-        if (!isSilentPush) showToast("Database Synced", "Loaded collection from GitHub Gist.", "success");
-      } 
-      else if (localTimestamp > remoteTimestamp || !remoteTimestamp) {
-        if (isAdmin && githubPat) {
-          console.log("Decision: PUSHING local changes (owner with PAT)");
-          await pushStateToGist(githubPat, activeGistId);
-          if (loaderToastId) dismissToast(loaderToastId);
-          if (!isSilentPush) showToast("Database Synced", "Successfully pushed local updates to cloud.", "success");
-        }
-      } 
-      else {
-        console.log("Decision: ALREADY IN SYNC");
-        if (loaderToastId) dismissToast(loaderToastId);
-        if (!isSilentPush) showToast("Database Synced", "Cloud and local data are fully in sync.", "success");
-      }
-    } else {
-      if (isAdmin && githubPat) {
-        console.log("Decision: Gist file does not exist, initializing Gist with local data...");
-        await pushStateToGist(githubPat, activeGistId);
-        if (loaderToastId) dismissToast(loaderToastId);
-        showToast("Gist Initialized", "Created watch file in your Gist.", "success");
-      } else {
-        if (loaderToastId) dismissToast(loaderToastId);
-        showToast("Sync Notice", "Remote Gist file empty.", "info");
-      }
-    }
-
-    updateSyncUIStatus(isAdmin ? "online" : "exhibition");
-  } catch (error) {
-    console.error("Gist Sync failed:", error);
-    if (loaderToastId) dismissToast(loaderToastId);
-    if (userGistId) {
-      showToast("Sync Failed", error.message || "Failed to contact GitHub Gist", "error");
-      updateSyncUIStatus("error");
-    } else {
-      updateSyncUIStatus("exhibition");
-    }
+    return JSON.parse(localStorage.getItem(OLD_STORAGE_KEY));
+  } catch (e) {
+    localStorage.removeItem(OLD_STORAGE_KEY); // unreadable, and it may contain a token
+    return null;
   }
 }
 
-async function pushStateToGist(pat, gistId) {
-  const payload = {
-    watches: STATE.watches,
-    lastUpdated: STATE.lastUpdated
-  };
+function applyViewMode(mode) {
+  STATE.viewMode = mode;
+  DOM.watchesContainer.className = `watches-container ${mode}-view`;
+  DOM.viewGrid.classList.toggle("active", mode === "grid");
+  DOM.viewList.classList.toggle("active", mode === "list");
+}
 
-  const response = await fetch(`https://api.github.com/gists/${gistId}`, {
-    method: "PATCH",
-    headers: {
-      "Authorization": `token ${pat}`,
-      "Accept": "application/vnd.github.v3+json",
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      files: {
-        "grail_tracker_watches.json": {
-          content: JSON.stringify(payload, null, 2)
-        }
+// 5. Live Database (Firestore)
+const grailsRef = () => collection(db, "grails");
+const grailRef = id => doc(db, "grails", id);
+const findWatch = id => STATE.watches.find(w => w.id === id);
+
+function subscribe() {
+  unsubscribe?.();
+  STATE.hasLoaded = false;
+  STATE.fromServer = false;
+  STATE.loadError = "";
+  // The rules let visitors read only watches that are not deleted, so their query must say so.
+  const source = STATE.isOwner ? grailsRef() : query(grailsRef(), where("_deletedAt", "==", null));
+
+  unsubscribe = onSnapshot(source, { includeMetadataChanges: true }, snap => {
+    const { fromCache, hasPendingWrites } = snap.metadata;
+    if (snap.empty && fromCache) {
+      if (!STATE.hasLoaded && !navigator.onLine) {
+        updateSyncUIStatus("offline");
+        showLoadError("You appear to be offline, and no copy is saved on this device yet.");
       }
-    })
+      return;
+    }
+    if (fromCache) updateSyncUIStatus(navigator.onLine ? "syncing" : "offline");
+    else updateSyncUIStatus(hasPendingWrites ? "saving" : "online");
+
+    STATE.fromServer = !fromCache;
+    if (STATE.hasLoaded && !STATE.loadError && snap.docChanges().length === 0) return;
+    const docs = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+    STATE.watches = docs.filter(w => !w._deletedAt);
+    STATE.deleted = docs.filter(w => w._deletedAt);
+    STATE.hasLoaded = true;
+    STATE.loadError = "";
+    renderWatches();
+    renderTrash();
+    refreshInspected();
+  }, err => {
+    updateSyncUIStatus("error");
+    const isPrivate = err.code === "permission-denied" && !STATE.isOwner;
+    showLoadError(isPrivate ? "This gallery is private. Sign in from Settings to view it." : `Could not load the collection: ${describeError(err)}`);
   });
-
-  if (!response.ok) {
-    throw new Error(`Failed to push to Gist: Status ${response.status}`);
-  }
 }
 
-async function createNewPrivateGist(pat) {
-  if (!pat) {
-    showToast("Creation Failed", "Please provide a GitHub PAT first.", "error");
-    return;
-  }
+function showLoadError(message) {
+  STATE.loadError = message;
+  STATE.hasLoaded = true;
+  renderWatches();
+}
 
-  const loaderToastId = showToast("Creating Public Gist", "Generating new public Gist on GitHub...", "loading");
+function describeError(err) {
+  console.error(err);
+  return {
+    "permission-denied": "this account is not allowed to do that. Check the published Firestore rules.",
+    "not-found": "that watch no longer exists.",
+    "unavailable": "the database cannot be reached.",
+    "resource-exhausted": "today's free Firebase quota is used up."
+  }[err.code] || err.message;
+}
 
+// Offline, a write only finishes once the connection returns, so don't wait for it forever.
+async function confirmSave(write, title, message) {
+  const wait = navigator.onLine ? 6000 : 300;
   try {
-    const payload = {
-      watches: STATE.watches,
-      lastUpdated: STATE.lastUpdated
-    };
-
-    const response = await fetch("https://api.github.com/gists", {
-      method: "POST",
-      headers: {
-        "Authorization": `token ${pat}`,
-        "Accept": "application/vnd.github.v3+json",
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        description: "Grail Tracker Public Watch Collection Database",
-        public: true,
-        files: {
-          "grail_tracker_watches.json": {
-            content: JSON.stringify(payload, null, 2)
-          }
-        }
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`GitHub returned status ${response.status}`);
+    const result = await Promise.race([write.then(() => "saved"), new Promise(done => setTimeout(done, wait, "pending"))]);
+    if (result === "saved") {
+      showToast(title, message, "success");
+    } else {
+      showToast("Saved on This Device", "It will sync when the connection returns.", "info");
+      write.catch(err => showToast("Change Rejected", `A change was undone: ${describeError(err)}`, "error"));
     }
-
-    const data = await response.json();
-    dismissToast(loaderToastId);
-    
-    // Save to settings inputs & state
-    DOM.settingsGistId.value = data.id;
-    STATE.settings.gistId = data.id;
-    saveLocalState();
-    updateAdminUI();
-    showToast("Public Gist Created!", `ID: ${data.id.substring(0, 8)}... saved. Owner Admin mode unlocked!`, "success");
-  } catch (error) {
-    console.error("Gist creation error:", error);
-    dismissToast(loaderToastId);
-    showToast("Creation Failed", error.message || "Could not create Gist", "error");
+    return true;
+  } catch (err) {
+    showToast("Not Saved", describeError(err), "error");
+    return false;
   }
 }
+
+const SYNC_STATUS = {
+  online: { text: "Live", footer: "Synced Cloud Database", icon: "cloud-lightning", dot: "online", border: "hsla(142, 60%, 40%, 0.4)" },
+  saving: { text: "Saving...", footer: "Saving...", icon: "refresh-cw", dot: "syncing" },
+  syncing: { text: "Syncing...", footer: "Synchronizing...", icon: "refresh-cw", dot: "syncing" },
+  offline: { text: "Offline", footer: "Offline, showing the copy on this device", icon: "cloud-off", dot: "" },
+  error: { text: "Connection Error", footer: "Sync Connection Error", icon: "alert-triangle", dot: "offline", border: "hsla(350, 75%, 50%, 0.4)" }
+};
 
 function updateSyncUIStatus(status) {
-  const syncIcon = document.getElementById("sync-badge-icon");
-  const activeGist = STATE.settings.gistId || DEFAULT_GIST_ID;
+  const { text, footer, icon, dot, border } = SYNC_STATUS[status];
+  DOM.syncStatusBar.style.borderColor = border || "var(--border-color)";
+  DOM.syncStatusText.textContent = text;
+  DOM.footerSyncMsg.textContent = footer;
+  DOM.syncDot.className = `sync-indicator-dot ${dot}`;
+  setIcon("sync-badge-icon", icon);
+}
 
-  if (status === "online") {
-    if (DOM.syncStatusBar) {
-      DOM.syncStatusBar.style.display = "flex";
-      DOM.syncStatusBar.style.borderColor = "hsla(142, 60%, 40%, 0.4)";
+// Lucide replaces the <i> with an <svg>, so put a fresh <i> back before changing an icon.
+function setIcon(id, name) {
+  const icon = document.createElement("i");
+  icon.id = id;
+  icon.setAttribute("data-lucide", name);
+  document.getElementById(id).replaceWith(icon);
+  createIcons();
+}
+
+// 6. Account
+async function checkOwner(user) {
+  if (!user) return false;
+  try {
+    await getDocFromServer(doc(db, "private", "access")); // the rules allow only the owner to read this
+    localStorage.setItem("ownerUid", user.uid);
+    return true;
+  } catch (err) {
+    if (err.code === "permission-denied") {
+      localStorage.removeItem("ownerUid");
+      return false;
     }
-    if (DOM.syncStatusText) {
-      DOM.syncStatusText.textContent = `Connected (${activeGist ? activeGist.substring(0, 6) : "Gist"}...)`;
-    }
-    if (syncIcon) syncIcon.setAttribute("data-lucide", "cloud-lightning");
-    if (DOM.syncDot) DOM.syncDot.className = "sync-indicator-dot online";
-    if (DOM.footerSyncMsg) DOM.footerSyncMsg.textContent = "Synced Cloud Database";
-    if (DOM.btnSyncNow) DOM.btnSyncNow.style.display = "inline-flex";
-  } else if (status === "exhibition") {
-    if (DOM.syncStatusBar) {
-      DOM.syncStatusBar.style.display = "flex";
-      DOM.syncStatusBar.style.borderColor = "var(--border-color)";
-    }
-    if (DOM.syncStatusText) DOM.syncStatusText.textContent = "Exhibition Gallery";
-    if (syncIcon) syncIcon.setAttribute("data-lucide", "globe");
-    if (DOM.syncDot) DOM.syncDot.className = "sync-indicator-dot online";
-    if (DOM.footerSyncMsg) DOM.footerSyncMsg.textContent = "Exhibition Gallery Mode";
-    if (DOM.btnSyncNow) DOM.btnSyncNow.style.display = "none";
-  } else if (status === "syncing") {
-    if (DOM.syncStatusText) DOM.syncStatusText.textContent = "Syncing...";
-    if (syncIcon) syncIcon.setAttribute("data-lucide", "refresh-cw");
-    if (DOM.syncDot) DOM.syncDot.className = "sync-indicator-dot syncing";
-    if (DOM.footerSyncMsg) DOM.footerSyncMsg.textContent = "Synchronizing...";
-  } else if (status === "error") {
-    if (DOM.syncStatusBar) {
-      DOM.syncStatusBar.style.display = "flex";
-      DOM.syncStatusBar.style.borderColor = "hsla(350, 75%, 50%, 0.4)";
-    }
-    if (DOM.syncStatusText) DOM.syncStatusText.textContent = "Connection Error";
-    if (syncIcon) syncIcon.setAttribute("data-lucide", "alert-triangle");
-    if (DOM.syncDot) DOM.syncDot.className = "sync-indicator-dot offline";
-    if (DOM.footerSyncMsg) DOM.footerSyncMsg.textContent = "Sync Connection Error";
-    if (DOM.btnSyncNow) DOM.btnSyncNow.style.display = "inline-flex";
-  } else {
-    // Offline / unconfigured
-    if (DOM.syncStatusBar) {
-      DOM.syncStatusBar.style.display = "flex";
-      DOM.syncStatusBar.style.borderColor = "var(--border-color)";
-    }
-    if (DOM.syncStatusText) DOM.syncStatusText.textContent = "Offline (Local)";
-    if (syncIcon) syncIcon.setAttribute("data-lucide", "cloud-off");
-    if (DOM.syncDot) DOM.syncDot.className = "sync-indicator-dot";
-    if (DOM.footerSyncMsg) DOM.footerSyncMsg.textContent = "Local Cache Mode";
-    if (DOM.btnSyncNow) DOM.btnSyncNow.style.display = "none";
-  }
-  if (typeof lucide !== "undefined" && lucide.createIcons) {
-    lucide.createIcons();
+    return localStorage.getItem("ownerUid") === user.uid; // offline: use the last known answer
   }
 }
 
-function updateAdminUI() {
-  const adminBtnText = document.getElementById("admin-status-text");
-  const adminBtnIcon = document.getElementById("admin-status-icon");
-  const hasGistId = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  const isAdmin = hasGistId;
+async function onUserChanged(user) {
+  const run = ++authRun;
+  // Known owner on this device: show everything now and confirm in the background.
+  const known = !!user && localStorage.getItem("ownerUid") === user.uid;
+  if (known) applyUser(user, true);
+  const owner = await checkOwner(user);
+  if (run === authRun && !(known && owner)) applyUser(user, owner);
+}
 
-  if (isAdmin) {
-    document.body.classList.add("is-admin");
-    document.body.classList.remove("is-exhibition");
-    if (adminBtnText) adminBtnText.textContent = "Owner Admin Mode";
-    if (adminBtnIcon) adminBtnIcon.setAttribute("data-lucide", "shield-check");
-  } else {
-    document.body.classList.remove("is-admin");
-    document.body.classList.add("is-exhibition");
-    if (adminBtnText) adminBtnText.textContent = "Exhibition Gallery";
-    if (adminBtnIcon) adminBtnIcon.setAttribute("data-lucide", "globe");
-  }
+function applyUser(user, owner) {
+  STATE.isOwner = owner;
+  STATE.watches = [];
+  STATE.deleted = [];
+  renderTrash();
+  updateAccountUI(user);
+  if (!owner) closeModal(DOM.modalWatch);
+  subscribe();
+}
 
-  const settingsModeBadge = document.getElementById("settings-mode-badge");
-  if (settingsModeBadge) {
-    if (isAdmin) {
-      settingsModeBadge.className = "settings-mode-pill admin";
-      settingsModeBadge.innerHTML = `<i data-lucide="shield-check"></i> Mode: <strong>Owner Admin Mode</strong> (Full Edit Access Enabled)`;
-    } else {
-      settingsModeBadge.className = "settings-mode-pill exhibition";
-      settingsModeBadge.innerHTML = `<i data-lucide="globe"></i> Mode: <strong>Exhibition Mode</strong> (Read-Only Gallery - Input Private Gist ID below to unlock Owner Admin)`;
-    }
-  }
+function updateAccountUI(user) {
+  const owner = STATE.isOwner;
+  document.body.classList.toggle("is-admin", owner);
+  document.body.classList.toggle("is-exhibition", !owner);
+  document.getElementById("admin-status-text").textContent = owner ? "Owner Admin Mode" : "Exhibition Gallery";
+  setIcon("admin-status-icon", owner ? "shield-check" : "globe");
 
-  if (typeof lucide !== "undefined" && lucide.createIcons) {
-    lucide.createIcons();
+  const badge = document.getElementById("settings-mode-badge");
+  badge.className = `settings-mode-pill ${owner ? "admin" : "exhibition"}`;
+  badge.innerHTML = owner
+    ? `<i data-lucide="shield-check"></i><span>Mode: <strong>Owner Admin Mode</strong> (Full Edit Access)</span>`
+    : `<i data-lucide="globe"></i><span>Mode: <strong>Exhibition Mode</strong> (Read-Only Gallery)</span>`;
+
+  DOM.signInForm.hidden = !!user;
+  DOM.signedInPanel.hidden = !user;
+  DOM.notOwnerMessage.hidden = !user || owner;
+  DOM.accountEmail.textContent = user?.email || "";
+  DOM.accountUid.textContent = user?.uid || "";
+  createIcons();
+}
+
+function showSignInMessage(text) {
+  DOM.signInMessage.textContent = text;
+  DOM.signInMessage.hidden = !text;
+}
+
+async function handleSignIn(e) {
+  e.preventDefault();
+  if (!auth) return showSignInMessage("Firebase is not set up yet. See README.md.");
+  DOM.btnSignIn.disabled = true;
+  showSignInMessage("");
+  try {
+    await signInWithEmailAndPassword(auth, DOM.signInEmail.value.trim(), DOM.signInPassword.value);
+    DOM.signInPassword.value = "";
+  } catch (err) {
+    showSignInMessage({
+      "auth/invalid-credential": "Wrong email or password.",
+      "auth/wrong-password": "Wrong email or password.",
+      "auth/user-not-found": "Wrong email or password.",
+      "auth/too-many-requests": "Too many attempts. Wait a few minutes and try again.",
+      "auth/network-request-failed": "No connection. Try again when you are online."
+    }[err.code] || err.message);
+  } finally {
+    DOM.btnSignIn.disabled = false;
   }
 }
 
-
+async function handleResetPassword() {
+  const email = DOM.signInEmail.value.trim();
+  if (!auth || !email) return showSignInMessage("Enter your email first.");
+  try {
+    await sendPasswordResetEmail(auth, email);
+    showSignInMessage("If that account exists, a reset email is on its way.");
+  } catch (err) {
+    showSignInMessage(err.message);
+  }
+}
 
 // 8. Search Autocomplete Logic (Wikipedia + Curated Catalog)
 let autocompleteTimeout = null;
@@ -893,7 +763,7 @@ function displayAutocompleteResults(results) {
     
     let imageHtml = "";
     if (res.data && res.data.image) {
-      imageHtml = `<img src="${res.data.image}" class="autocomplete-item-img" alt="Watch icon" onerror="this.style.display='none'">`;
+      imageHtml = `<img src="${escapeHtml(imageUrl(res.data.image))}" class="autocomplete-item-img" alt="">`;
     } else {
       imageHtml = `<div class="autocomplete-item-img" style="display:flex;align-items:center;justify-content:center;background:var(--border-color)"><i data-lucide="search" style="width:16px;height:16px;color:var(--text-tertiary);"></i></div>`;
     }
@@ -910,7 +780,7 @@ function displayAutocompleteResults(results) {
     DOM.autocompleteDropdown.appendChild(item);
   });
 
-  lucide.createIcons();
+  createIcons();
   DOM.autocompleteDropdown.style.display = "block";
 }
 
@@ -936,29 +806,25 @@ async function selectAutocompleteItem(res) {
 
 // 9. Watch Card Rendering Engine
 function renderWatches() {
+  if (!STATE.hasLoaded) return; // keep the loading placeholders
   const query = DOM.searchFilter.value.toLowerCase().trim();
   const sort = DOM.sortBy.value;
   
   // 1. Filter watches
   let filtered = STATE.watches.filter(w => {
-    const brand = (w.brand || "").toLowerCase();
-    const model = (w.model || "").toLowerCase();
-    const ref = (w.ref || "").toLowerCase();
-    const notes = (w.notes || "").toLowerCase();
-    
-    return brand.includes(query) || model.includes(query) || ref.includes(query) || notes.includes(query);
+    return [w.brand, w.model, w.ref, w.notes].some(text => String(text ?? "").toLowerCase().includes(query));
   });
 
   // 2. Sort watches
   filtered.sort((a, b) => {
     if (sort === "price-asc") {
-      return parseFloat(a.price || 0) - parseFloat(b.price || 0);
+      return (parseFloat(a.price) || 0) - (parseFloat(b.price) || 0);
     } else if (sort === "price-desc") {
-      return parseFloat(b.price || 0) - parseFloat(a.price || 0);
+      return (parseFloat(b.price) || 0) - (parseFloat(a.price) || 0);
     } else if (sort === "brand-asc") {
-      return (a.brand || "").localeCompare(b.brand || "");
+      return String(a.brand ?? "").localeCompare(String(b.brand ?? ""));
     } else if (sort === "date-added") {
-      return (b.id || 0) - (a.id || 0); // numeric ID works as creation timestamp
+      return (b.createdAt || 0) - (a.createdAt || 0);
     }
     return 0;
   });
@@ -967,6 +833,7 @@ function renderWatches() {
   DOM.watchesContainer.innerHTML = "";
   
   if (filtered.length === 0) {
+    showEmptyState(query);
     DOM.emptyState.style.display = "flex";
     DOM.watchesContainer.style.display = "none";
     updateStatsBar();
@@ -982,9 +849,6 @@ function renderWatches() {
     card.className = "watch-card";
     card.setAttribute("data-id", watch.id);
     
-    // Clean default image or placeholder
-    const imageSource = watch.image || "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=80";
-    
     const statusPill = watch.status === "acquired" 
       ? `<span class="card-status-pill status-acquired">Acquired</span>` 
       : "";
@@ -992,7 +856,7 @@ function renderWatches() {
     card.innerHTML = `
       <div class="card-img-wrapper">
         ${statusPill}
-        <img src="${imageSource}" alt="${watch.brand} ${watch.model}" loading="lazy">
+        <img src="${escapeHtml(imageUrl(watch.image))}" alt="${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}" loading="lazy">
       </div>
       
       <div class="card-content">
@@ -1026,16 +890,16 @@ function renderWatches() {
             <i data-lucide="book-open"></i>
             <span>Daydream Journal</span>
           </div>
-          <p class="card-journal-text">${watch.notes && watch.notes.trim() ? escapeHtml(watch.notes) : '<span class="card-journal-empty">No journal notes added yet.</span>'}</p>
+          <p class="card-journal-text">${String(watch.notes ?? "").trim() ? escapeHtml(watch.notes) : '<span class="card-journal-empty">No journal notes added yet.</span>'}</p>
         </div>
         
         <div class="card-footer">
           <span class="card-price">$${formatCurrency(watch.price)}</span>
           <div class="card-actions admin-only">
-            <button class="btn-icon btn-card-edit" title="Edit Specs" data-id="${watch.id}">
+            <button class="btn-icon btn-card-edit" title="Edit Specs" data-id="${escapeHtml(watch.id)}">
               <i data-lucide="edit-2" style="width:14px;height:14px;"></i>
             </button>
-            <button class="btn-icon delete btn-card-delete" title="Remove" data-id="${watch.id}">
+            <button class="btn-icon delete btn-card-delete" title="Remove" data-id="${escapeHtml(watch.id)}">
               <i data-lucide="trash-2" style="width:14px;height:14px;"></i>
             </button>
           </div>
@@ -1071,15 +935,33 @@ function renderWatches() {
   });
 
   // Init newly added Lucide icons
-  lucide.createIcons();
+  createIcons();
   
   // Refresh header stats counters
   updateStatsBar();
 }
 
+function showEmptyState(query) {
+  let title = "Start Your Horological Journey";
+  let message = "Your wishlist is currently empty. Add watches you dream of owning one day and admire them here.";
+  if (STATE.loadError) {
+    title = "Collection Unavailable";
+    message = STATE.loadError;
+  } else if (query && STATE.watches.length > 0) {
+    title = "No Matches";
+    message = "No watch matches your search.";
+  } else if (!STATE.isOwner) {
+    title = "Gallery Opening Soon";
+    message = "There are no watches on display yet.";
+  }
+  DOM.emptyTitle.textContent = title;
+  DOM.emptyMessage.textContent = message;
+  DOM.emptyActions.hidden = !!STATE.loadError || STATE.watches.length > 0;
+}
+
 function updateStatsBar() {
   // 1. Total Price
-  const totalVal = STATE.watches.reduce((sum, w) => sum + parseFloat(w.price || 0), 0);
+  const totalVal = STATE.watches.reduce((sum, w) => sum + (parseFloat(w.price) || 0), 0);
   DOM.statTotalValue.textContent = `$${formatCurrency(totalVal)}`;
 
   // 2. Count
@@ -1090,21 +972,21 @@ function updateStatsBar() {
 
 // 10. CRUD Operations
 function openWatchModal(watchId = null) {
-  const isAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  if (!isAdmin) {
-    showToast("Exhibition Mode", "Editing is disabled in Exhibition Mode. Enter your private Gist ID in Settings to enable Owner Admin mode.", "warning");
+  if (!STATE.isOwner) {
+    showToast("Exhibition Mode", "Editing is disabled in Exhibition Mode. Sign in to manage the collection.", "warning");
     openSettingsModal();
     return;
   }
 
   DOM.watchForm.reset();
   DOM.watchId.value = "";
+  editOriginal = null;
   DOM.watchSearchInput.value = "";
   DOM.autocompleteDropdown.style.display = "none";
   
   if (watchId) {
     // Edit Mode
-    const watch = STATE.watches.find(w => w.id == watchId);
+    const watch = findWatch(watchId);
     if (!watch) {
       console.warn("openWatchModal: Watch not found with ID", watchId);
       return;
@@ -1112,10 +994,11 @@ function openWatchModal(watchId = null) {
     
     DOM.modalWatchTitle.textContent = "Edit Watch Specifications";
     DOM.watchId.value = watch.id;
+    editOriginal = watch;
     DOM.watchBrand.value = watch.brand || "";
     DOM.watchModel.value = watch.model || "";
     DOM.watchRef.value = watch.ref || "";
-    DOM.watchPrice.value = watch.price || "";
+    DOM.watchPrice.value = watch.price ?? "";
     DOM.watchDial.value = watch.dial || "";
     DOM.watchLug.value = watch.lug || "";
     DOM.watchMovement.value = watch.movement || "";
@@ -1138,8 +1021,7 @@ function openWatchModal(watchId = null) {
 
 function handleSaveWatch(e) {
   e.preventDefault();
-  const isAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  if (!isAdmin) {
+  if (!STATE.isOwner) {
     showToast("Exhibition Mode", "Saving changes is disabled in Exhibition Mode.", "error");
     return;
   }
@@ -1163,68 +1045,74 @@ function handleSaveWatch(e) {
     return;
   }
 
-  if (idVal) {
-    // Update
-    const idx = STATE.watches.findIndex(w => w.id === parseInt(idVal));
-    if (idx !== -1) {
-      STATE.watches[idx] = {
-        ...STATE.watches[idx],
-        brand, model, ref, price, dial, lug, movement, strap, image, status, website, notes
-      };
-      showToast("Watch Updated", `${brand} ${model} specifications saved.`, "success");
-    }
-  } else {
-    // Create
-    const newWatch = {
-      id: Date.now(), // timestamp works as unique ID
-      brand, model, ref, price, dial, lug, movement, strap, image, status, website, notes
-    };
-    STATE.watches.push(newWatch);
-    showToast("Watch Added", `${brand} ${model} added to wishlist.`, "success");
-  }
-  
-  saveLocalState(true);
-  renderWatches();
+  const values = { brand, model, ref, price, dial, lug, movement, strap, image, status, website, notes };
   closeModal(DOM.modalWatch);
+
+  if (idVal) {
+    // Send only what changed, so an edit made meanwhile on another device is kept.
+    const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== (editOriginal[key] ?? "")));
+    if (Object.keys(changes).length === 0) return;
+    confirmSave(updateDoc(grailRef(idVal), changes), "Watch Updated", `${brand} ${model} specifications saved.`);
+  } else {
+    const batch = writeBatch(db);
+    batch.set(doc(grailsRef()), { ...values, createdAt: Date.now(), _deletedAt: null });
+    confirmSave(batch.commit(), "Watch Added", `${brand} ${model} added to wishlist.`);
+  }
 }
 
 function deleteWatch(watchId) {
-  const isAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  if (!isAdmin) {
+  if (!STATE.isOwner) {
     showToast("Exhibition Mode", "Deleting watches is disabled in Exhibition Mode.", "error");
     return;
   }
-
-  const watch = STATE.watches.find(w => w.id == watchId);
+  const watch = findWatch(watchId);
   if (!watch) return;
+  if (!confirm(`Remove the ${watch.brand} ${watch.model} from your list? You can restore it later from Settings.`)) return;
 
-  const confirmed = confirm(`Are you sure you want to remove the ${watch.brand} ${watch.model} from your list?`);
-  if (!confirmed) return;
+  confirmSave(updateDoc(grailRef(watchId), { _deletedAt: serverTimestamp() }), "Watch Removed", "You can restore it from Settings.");
+}
 
-  STATE.watches = STATE.watches.filter(w => w.id != watchId);
-  showToast("Watch Removed", "Item deleted from cache.", "info");
-  
-  saveLocalState(true);
-  renderWatches();
-  
-  // If inspect modal was open for this watch, close it
-  if (DOM.modalInspect.classList.contains("active")) {
-    closeModal(DOM.modalInspect);
-  }
+function restoreWatch(watchId) {
+  confirmSave(updateDoc(grailRef(watchId), { _deletedAt: null }), "Watch Restored", "It is back in your collection.");
+}
+
+function purgeWatch(watchId) {
+  const watch = STATE.deleted.find(w => w.id === watchId);
+  if (!watch || !confirm(`Permanently delete the ${watch.brand} ${watch.model}? This cannot be undone.`)) return;
+  const batch = writeBatch(db);
+  batch.delete(grailRef(watchId));
+  confirmSave(batch.commit(), "Watch Deleted", "It was permanently deleted.");
+}
+
+function renderTrash() {
+  DOM.trashList.innerHTML = STATE.deleted.map(w => `
+    <li>
+      <span>${escapeHtml(w.brand)} ${escapeHtml(w.model)}</span>
+      <button type="button" class="btn btn-outline" data-trash="restore" data-id="${escapeHtml(w.id)}">Restore</button>
+      <button type="button" class="btn btn-danger-outline" data-trash="purge" data-id="${escapeHtml(w.id)}">Delete forever</button>
+    </li>`).join("") || `<li class="form-tip">Nothing here.</li>`;
+}
+
+// Keeps the open details window in step with changes from other devices.
+function refreshInspected() {
+  if (!DOM.modalInspect.classList.contains("active")) return;
+  if (findWatch(inspectedId)) inspectWatch(inspectedId);
+  else closeModal(DOM.modalInspect);
 }
 
 function inspectWatch(watchId) {
-  const watch = STATE.watches.find(w => w.id == watchId);
+  const watch = findWatch(watchId);
   if (!watch) {
     console.warn("inspectWatch: Watch not found with ID", watchId);
     return;
   }
 
+  inspectedId = watchId;
   DOM.inspectBrand.textContent = watch.brand;
   DOM.inspectModel.textContent = watch.model;
   DOM.inspectRef.textContent = watch.ref ? `Ref. ${watch.ref}` : "No Reference Number";
   
-  DOM.inspectImage.src = watch.image || "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=800&auto=format&fit=crop&q=80";
+  DOM.inspectImage.src = imageUrl(watch.image);
   DOM.inspectPrice.textContent = `$${formatCurrency(watch.price)}`;
   
   // Table specs
@@ -1237,21 +1125,24 @@ function inspectWatch(watchId) {
   DOM.inspectSpecStrap.textContent = watch.strap || "-";
   DOM.inspectSpecStatus.textContent = watch.status === "acquired" ? "Acquired 🎉" : "Wishlist";
   
-  if (watch.website) {
-    let displayUrl = watch.website;
-    try {
-      const urlObj = new URL(watch.website);
-      displayUrl = urlObj.hostname.replace("www.", "");
-    } catch (e) {}
-    DOM.inspectSpecWebsite.innerHTML = `<a href="${watch.website}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);display:inline-flex;align-items:center;gap:0.25rem;text-decoration:none;">${displayUrl} <i data-lucide="external-link" style="width:12px;height:12px;"></i></a>`;
+  const website = webUrl(watch.website);
+  if (website) {
+    const link = document.createElement("a");
+    link.href = website;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.className = "inspect-website-link";
+    link.textContent = new URL(website).hostname.replace("www.", "");
+    link.insertAdjacentHTML("beforeend", ` <i data-lucide="external-link" style="width:12px;height:12px;"></i>`);
+    DOM.inspectSpecWebsite.replaceChildren(link);
   } else {
     DOM.inspectSpecWebsite.textContent = "-";
   }
 
-  DOM.inspectNotes.textContent = watch.notes || "No journal entries written for this dream watch yet. Click Edit to add notes, thoughts, and memories linked to this watch.";
+  DOM.inspectNotes.textContent = watch.notes || "No journal entries written for this dream watch yet.";
   
   // Initialize lucide icons in the inspect panel
-  lucide.createIcons();
+  createIcons();
 
   // Bind actions to buttons
   DOM.btnInspectEdit.onclick = () => {
@@ -1266,24 +1157,8 @@ function inspectWatch(watchId) {
 }
 
 function loadDemoCollection() {
-  const isAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  if (!isAdmin) {
-    showToast("Exhibition Mode", "Loading demo collection is disabled in Exhibition Mode.", "error");
-    return;
-  }
-
-  const confirmed = confirm("This will populate your watchlist with a collection of 9 iconic timepieces. Existing local data will be merged. Proceed?");
-  if (!confirmed) return;
-
-  STATE.watches = [...STATE.watches, ...JSON.parse(JSON.stringify(CURATED_CATALOG))];
-  // Re-index dates to make them unique
-  STATE.watches.forEach((w, index) => {
-    if (!w.id) w.id = Date.now() + index;
-  });
-
-  saveLocalState(true);
-  renderWatches();
-  showToast("Demo Loaded", "Populated 9 iconic watches.", "success");
+  if (!confirm("This will add 9 iconic timepieces to your wishlist. Proceed?")) return;
+  importWatches(CURATED_CATALOG);
 }
 
 // 11. Modal Setup & Event Listeners
@@ -1291,10 +1166,9 @@ function setupEventListeners() {
   // Modal triggers
   DOM.btnAddWatch.onclick = () => openWatchModal();
   DOM.btnEmptyAdd.onclick = () => openWatchModal();
-  DOM.btnLoadDemo.onclick = () => loadDemoCollection();
+  DOM.btnLoadDemo.onclick = loadDemoCollection;
   DOM.btnSettings.onclick = openSettingsModal;
-  if (DOM.btnThemeToggle) DOM.btnThemeToggle.onclick = toggleTheme;
-  DOM.btnSyncNow.onclick = () => syncWithGist();
+  document.getElementById("btn-admin-login").onclick = openSettingsModal;
   
   // Close Modals
   DOM.btnCancelWatch.onclick = () => closeModal(DOM.modalWatch);
@@ -1321,43 +1195,32 @@ function setupEventListeners() {
     updateImagePreview(e.target.value.trim());
   });
 
-  const adminBtn = document.getElementById("btn-admin-login");
-  if (adminBtn) {
-    adminBtn.onclick = () => {
-      const isAdmin = document.body.classList.contains("is-admin");
-      if (isAdmin) {
-        if (confirm("Switch to Public Exhibition View? (This removes your private Gist ID from local storage)")) {
-          STATE.settings.gistId = "";
-          saveLocalState();
-          updateAdminUI();
-          syncWithGist(false, true);
-          showToast("Switched Mode", "Now viewing in Public Exhibition mode.", "info");
-        }
-      } else {
-        openSettingsModal();
-        showToast("Admin Mode Setup", "Enter your private Gist ID in Settings to unlock Owner Admin Mode.", "info");
-      }
-    };
-  }
-  
-  // Settings Modals Actions
-  DOM.btnSaveSettings.onclick = handleSaveSettings;
-  DOM.btnCreateGist.onclick = () => createNewPrivateGist(DOM.settingsPat.value.trim());
-  DOM.btnDiagPull.onclick = forcePullFromCloud;
-  DOM.btnDiagPush.onclick = forcePushToCloud;
-  DOM.btnDiagMerge.onclick = mergeCloudAndLocal;
-  if (DOM.btnCopySyncLink) {
-    DOM.btnCopySyncLink.onclick = () => {
-      const activeGist = STATE.settings.gistId || DEFAULT_GIST_ID;
-      if (!activeGist) {
-        showToast("Sync Link Error", "Please configure and save your Gist ID first.", "error");
-        return;
-      }
-      const syncUrl = `${window.location.origin}${window.location.pathname}?gist=${activeGist}${STATE.settings.githubPat ? '&pat=' + encodeURIComponent(STATE.settings.githubPat) : ''}`;
-      navigator.clipboard.writeText(syncUrl);
-      showToast("1-Click Sync Link Copied!", "Open this link in any browser to sync your collection instantly.", "success");
-    };
-  }
+  // Photos that fail to load get a placeholder. "error" does not bubble, hence the capture.
+  document.addEventListener("error", (e) => {
+    const img = e.target;
+    if (img.tagName !== "IMG" || img === DOM.imagePreview || !img.src || img.src === NO_IMAGE) return;
+    const { src } = img;
+    window.caches?.open("grail-photos").then(cache => cache.delete(src)).catch(() => {}); // retry it next time
+    img.src = NO_IMAGE;
+  }, true);
+
+  // Account
+  DOM.signInForm.onsubmit = handleSignIn;
+  DOM.btnResetPassword.onclick = handleResetPassword;
+  DOM.btnSignOut.onclick = () => signOut(auth);
+
+  // Import, export and recently deleted
+  DOM.btnImportGist.onclick = importFromGist;
+  DOM.btnImportDevice.onclick = importFromDevice;
+  DOM.importJsonFile.onchange = importBackup;
+  DOM.btnExportJson.onclick = exportBackup;
+  DOM.trashList.onclick = (e) => {
+    const btn = e.target.closest("[data-trash]");
+    if (!btn) return;
+    if (btn.dataset.trash === "restore") restoreWatch(btn.dataset.id);
+    else purgeWatch(btn.dataset.id);
+  };
+
   DOM.btnToggleDebug.onclick = () => {
     const viewer = document.getElementById("debug-log-viewer");
     if (viewer) {
@@ -1370,27 +1233,7 @@ function setupEventListeners() {
       DOM.btnToggleDebug.innerHTML = isHidden 
         ? `<i data-lucide="terminal"></i> Hide Debug Logs`
         : `<i data-lucide="terminal"></i> Show Debug Logs`;
-      lucide.createIcons();
-    }
-  };
-  DOM.btnExportJson.onclick = exportBackup;
-  DOM.importJsonFile.onchange = importBackup;
-  
-  DOM.btnClearAll.onclick = () => {
-    const isAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-    if (!isAdmin) {
-      showToast("Exhibition Mode", "Clearing cache is disabled in Exhibition Mode.", "error");
-      return;
-    }
-
-    const confirmed = confirm("WARNING: This will permanently delete your local cache. If your Gist ID is set, you can pull it back, otherwise this is irreversible. Proceed?");
-    if (confirmed) {
-      localStorage.removeItem(STORAGE_KEY);
-      STATE.watches = [];
-      STATE.lastUpdated = 0;
-      renderWatches();
-      showToast("Local Cache Cleared", "Wiped all cached watch data.", "info");
-      closeModal(DOM.modalSettings);
+      createIcons();
     }
   };
 
@@ -1398,64 +1241,29 @@ function setupEventListeners() {
   DOM.searchFilter.addEventListener("input", renderWatches);
   DOM.sortBy.onchange = renderWatches;
   
-  DOM.viewGrid.onclick = () => {
-    STATE.viewMode = "grid";
-    DOM.watchesContainer.className = "watches-container grid-view";
-    DOM.viewList.classList.remove("active");
-    DOM.viewGrid.classList.add("active");
-    saveLocalState();
-    renderWatches();
-  };
-  
-  DOM.viewList.onclick = () => {
-    STATE.viewMode = "list";
-    DOM.watchesContainer.className = "watches-container list-view";
-    DOM.viewGrid.classList.remove("active");
-    DOM.viewList.classList.add("active");
-    saveLocalState();
-    renderWatches();
-  };
+  [[DOM.viewGrid, "grid"], [DOM.viewList, "list"]].forEach(([button, mode]) => {
+    button.onclick = () => {
+      applyViewMode(mode);
+      localStorage.setItem(VIEW_MODE_KEY, mode);
+      renderWatches();
+    };
+  });
+
+  // Sent by sw.js once a new version is on this device
+  navigator.serviceWorker?.addEventListener("message", (e) => {
+    if (e.data === "updated") showToast("New Version Ready", "Reload the page to use it.", "info");
+  });
 }
 
 function openSettingsModal() {
-  DOM.settingsPat.value = STATE.settings.githubPat || "";
-  DOM.settingsGistId.value = STATE.settings.gistId || "";
-  DOM.settingsAutoSync.checked = STATE.settings.autoSync;
-  
-  updateDiagnosticsUI();
-  
+  showSignInMessage("");
+  const old = readOldState();
+  DOM.importGistId.value = old?.settings?.gistId || OLD_GIST_ID;
+  // Watches without an ID are the untouched demo catalog, not something the owner added.
+  const count = (old?.watches || []).filter(w => w.id).length;
+  DOM.btnImportDevice.hidden = DOM.importDeviceInfo.hidden = count === 0;
+  DOM.importDeviceInfo.textContent = `The old version left ${count} watches in this browser, last changed ${new Date(old?.lastUpdated || 0).toLocaleString()}.`;
   DOM.modalSettings.classList.add("active");
-  setTimeout(() => {
-    if (DOM.settingsGistId) DOM.settingsGistId.focus();
-  }, 150);
-}
-
-function handleSaveSettings() {
-  const pat = DOM.settingsPat.value.trim();
-  const gistId = DOM.settingsGistId.value.trim();
-  const autoSync = DOM.settingsAutoSync.checked;
-  const wasAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  
-  STATE.settings = {
-    githubPat: pat,
-    gistId: gistId,
-    autoSync: autoSync
-  };
-  saveLocalState();
-  updateAdminUI();
-  
-  const nowAdmin = !!(STATE.settings.gistId && STATE.settings.gistId.trim());
-  
-  if (!wasAdmin && nowAdmin) {
-    showToast("Owner Admin Unlocked!", "Private Gist ID configured. All watch data is now editable.", "success");
-  } else if (wasAdmin && !nowAdmin) {
-    showToast("Exhibition Mode Active", "Switched to read-only Exhibition Gallery mode.", "info");
-  } else {
-    showToast("Settings Saved", "Preferences updated in local storage.", "success");
-  }
-  
-  closeModal(DOM.modalSettings);
-  syncWithGist(false, true);
 }
 
 function closeModal(modalElement) {
@@ -1464,23 +1272,23 @@ function closeModal(modalElement) {
 
 // 12. Helper Utilities
 function updateImagePreview(url) {
-  if (url) {
-    DOM.imagePreview.src = url;
+  if (imageUrl(url) !== NO_IMAGE) {
+    DOM.imagePreview.src = imageUrl(url);
     DOM.imagePreview.style.display = "block";
     DOM.imagePreviewContainer.querySelector(".no-preview-placeholder").style.display = "none";
   } else {
-    DOM.imagePreview.src = "";
+    DOM.imagePreview.removeAttribute("src");
     DOM.imagePreview.style.display = "none";
     DOM.imagePreviewContainer.querySelector(".no-preview-placeholder").style.display = "flex";
   }
 }
 
 function formatCurrency(num) {
-  return parseFloat(num).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+  return (parseFloat(num) || 0).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 }
 
 function escapeHtml(unsafe) {
-  return unsafe
+  return String(unsafe ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -1488,12 +1296,26 @@ function escapeHtml(unsafe) {
     .replace(/'/g, "&#039;");
 }
 
-// 13. File Backup Exports/Imports
+// Only web addresses may become links, so "javascript:" and the like are never clickable.
+function webUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function imageUrl(value) {
+  return webUrl(value) || (/^data:image\//i.test(value) ? value : NO_IMAGE);
+}
+
+// 13. Backup Export & Imports
 function exportBackup() {
   const payload = {
-    watches: STATE.watches,
-    lastUpdated: STATE.lastUpdated,
-    version: "1.0"
+    watches: STATE.watches.map(({ _deletedAt, ...watch }) => watch),
+    lastUpdated: Date.now(),
+    version: "2.0"
   };
   
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -1508,41 +1330,97 @@ function exportBackup() {
   showToast("Backup Created", "Wishlist JSON downloaded.", "success");
 }
 
-function importBackup(e) {
+// Turns any older or hand-edited record into a clean document.
+function cleanWatch(raw) {
+  const watch = Object.fromEntries(TEXT_FIELDS.map(key => [key, String(raw[key] ?? "").trim()]));
+  watch.status = watch.status === "acquired" ? "acquired" : "wished";
+  watch.price = parseFloat(raw.price) || 0;
+  if (Number.isFinite(raw.priority)) watch.priority = raw.priority;
+  // Older versions used the creation time as the ID.
+  watch.createdAt = Number(raw.createdAt) || (Number(raw.id) > 1e12 ? Number(raw.id) : Date.now());
+  watch._deletedAt = null;
+  return watch;
+}
+
+// The same watch always gets the same document ID, so importing twice never makes duplicates.
+function importId(raw) {
+  const id = raw.id ? String(raw.id) : `${raw.brand}-${raw.model}-${raw.ref || ""}`.toLowerCase();
+  return id.replace(/[^A-Za-z0-9-]+/g, "_").slice(0, 200);
+}
+
+// Adds watches that are not in the database yet. Never changes or removes existing ones.
+async function importWatches(list) {
+  if (!STATE.isOwner) return showToast("Exhibition Mode", "Sign in to import watches.", "error");
+  if (!STATE.fromServer) return showToast("Not Connected", "Importing needs a connection to the database. Try again in a moment.", "error");
+
+  const known = new Set([...STATE.watches, ...STATE.deleted].map(w => w.id));
+  const added = new Map();
+  let skipped = 0;
+  let invalid = 0;
+  list.forEach(raw => {
+    if (!raw || !raw.brand || !raw.model) return invalid++;
+    const id = importId(raw);
+    if (known.has(id) || added.has(id)) return skipped++;
+    added.set(id, cleanWatch(raw));
+  });
+
+  const notes = [];
+  if (skipped) notes.push(`${skipped} already there (or recently deleted), left unchanged.`);
+  if (invalid) notes.push(`${invalid} skipped without a brand or model.`);
+  if (added.size === 0) return showToast("Nothing New to Import", notes.join(" ") || "The list is empty.", "info");
+
+  const entries = [...added];
+  const writes = [];
+  for (let i = 0; i < entries.length; i += 400) { // Firestore allows 500 writes per batch
+    const batch = writeBatch(db);
+    entries.slice(i, i + 400).forEach(([id, watch]) => batch.set(grailRef(id), watch));
+    writes.push(batch.commit());
+  }
+  await confirmSave(Promise.all(writes), "Import Complete", [`${added.size} watches added.`, ...notes].join(" "));
+}
+
+async function importFromGist() {
+  // Accepts a bare ID or the Gist's web address.
+  const gistId = DOM.importGistId.value.trim().split(/[?#]/)[0].split("/").filter(Boolean).pop() || "";
+  if (!/^[0-9a-f]+$/i.test(gistId)) return showToast("Import Failed", "Enter a valid Gist ID.", "error");
+
+  DOM.btnImportGist.disabled = true;
+  try {
+    const response = await fetch(`https://api.github.com/gists/${gistId}`, { headers: { Accept: "application/vnd.github+json" } });
+    if (response.status === 404) throw new Error("No Gist with that ID was found.");
+    if (!response.ok) throw new Error(`GitHub returned status ${response.status}. Try again later.`);
+    const file = (await response.json()).files?.[OLD_GIST_FILE];
+    if (!file) throw new Error("That Gist has no Grail Tracker data.");
+    const content = file.truncated ? await (await fetch(file.raw_url)).text() : file.content;
+    await importWatches(watchList(JSON.parse(content)));
+  } catch (err) {
+    console.error(err);
+    showToast("Import Failed", err.message, "error");
+  } finally {
+    DOM.btnImportGist.disabled = false;
+  }
+}
+
+function importFromDevice() {
+  importWatches((readOldState()?.watches || []).filter(w => w.id));
+}
+
+async function importBackup(e) {
   const file = e.target.files[0];
   if (!file) return;
+  try {
+    await importWatches(watchList(JSON.parse(await file.text())));
+  } catch (err) {
+    console.error(err);
+    showToast("Import Failed", "Invalid JSON backup format.", "error");
+  } finally {
+    e.target.value = ""; // allow choosing the same file again
+  }
+}
 
-  const reader = new FileReader();
-  reader.onload = function(evt) {
-    try {
-      const data = JSON.parse(evt.target.result);
-      if (data.watches && Array.isArray(data.watches)) {
-        STATE.watches = [...STATE.watches, ...data.watches];
-        
-        // De-duplicate items by ID
-        const seen = new Set();
-        STATE.watches = STATE.watches.filter(w => {
-          if (!w.id) w.id = Date.now() + Math.random();
-          const duplicate = seen.has(w.id);
-          seen.add(w.id);
-          return !duplicate;
-        });
-
-        STATE.lastUpdated = Date.now();
-        saveLocalState();
-        renderWatches();
-        showToast("Backup Restored", `Successfully imported ${data.watches.length} watches.`, "success");
-      } else {
-        throw new Error("Missing watches array in backup file.");
-      }
-    } catch (err) {
-      console.error(err);
-      showToast("Import Failed", "Invalid JSON backup format.", "error");
-    }
-  };
-  reader.readAsText(file);
-  // Clear file input value to allow re-upload
-  e.target.value = "";
+function watchList(data) {
+  if (!Array.isArray(data?.watches)) throw new Error("No list of watches was found.");
+  return data.watches;
 }
 
 // 14. Toast Notification UI Logic
@@ -1568,7 +1446,7 @@ function showToast(title, message, type = "info") {
   `;
 
   DOM.toastContainer.appendChild(toast);
-  lucide.createIcons();
+  createIcons();
 
   // Auto remove toast (except loading types which must be dismissed programmatically)
   if (type !== "loading") {
@@ -1589,206 +1467,5 @@ function dismissToast(id) {
         toast.remove();
       }
     });
-  }
-}
-
-// 15. Cloud Sync Diagnostics & Manual Controls Logic
-async function updateDiagnosticsUI() {
-  if (!DOM.diagLocalCount) return; // safety check
-  
-  // 1. Update Local Stats
-  DOM.diagLocalCount.textContent = STATE.watches.length;
-  DOM.diagLocalTime.textContent = STATE.lastUpdated ? new Date(STATE.lastUpdated).toLocaleString() : "Never updated";
-
-  // Reset Cloud Stats
-  DOM.diagCloudCount.textContent = "-";
-  DOM.diagCloudTime.textContent = "Checking...";
-  DOM.diagMsgBox.style.display = "none";
-  DOM.diagMsgBox.className = "diag-msg-box";
-  DOM.diagMsgBox.innerHTML = "";
-
-  // Enable/Disable buttons based on settings
-  const hasCredentials = !!(STATE.settings.githubPat && STATE.settings.gistId);
-  DOM.btnDiagPull.disabled = !hasCredentials;
-  DOM.btnDiagPush.disabled = !hasCredentials;
-  DOM.btnDiagMerge.disabled = !hasCredentials;
-
-  if (!hasCredentials) {
-    DOM.diagCloudTime.textContent = "Not configured";
-    DOM.diagMsgBox.innerHTML = "<strong>Sync not configured.</strong> Enter your GitHub PAT and Gist ID, click 'Save Settings' to enable cross-device syncing.";
-    DOM.diagMsgBox.style.display = "block";
-    return;
-  }
-
-  // 2. Fetch Gist Metadata asynchronously
-  try {
-    const response = await fetch(`https://api.github.com/gists/${STATE.settings.gistId}`, {
-      method: "GET",
-      headers: {
-        "Authorization": `token ${STATE.settings.githubPat}`,
-        "Accept": "application/vnd.github.v3+json"
-      }
-    });
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error("Gist not found. Check if Gist ID is correct.");
-      } else if (response.status === 401) {
-        throw new Error("Unauthorized PAT. Check if Personal Access Token is correct and has 'gists' scope.");
-      } else {
-        throw new Error(`GitHub API returned status ${response.status}`);
-      }
-    }
-
-    const gistData = await response.json();
-    const fileName = "grail_tracker_watches.json";
-
-    if (gistData.files && gistData.files[fileName]) {
-      const remoteData = JSON.parse(gistData.files[fileName].content);
-      const remoteCount = remoteData.watches ? remoteData.watches.length : 0;
-      const remoteTimestamp = remoteData.lastUpdated || 0;
-
-      DOM.diagCloudCount.textContent = remoteCount;
-      DOM.diagCloudTime.textContent = remoteTimestamp ? new Date(remoteTimestamp).toLocaleString() : "Never updated";
-
-      // Compare local and remote to provide helpful suggestions
-      const localTimestamp = STATE.lastUpdated || 0;
-      
-      // Give a tiny tolerance for timestamps (e.g. 1 second) to prevent float/rounding differences showing as mismatch
-      const timeDiff = Math.abs(localTimestamp - remoteTimestamp);
-      
-      if (timeDiff > 1000) {
-        if (remoteTimestamp > localTimestamp) {
-          DOM.diagMsgBox.innerHTML = "<strong>Cloud database is newer.</strong> We recommend clicking <strong>Pull from Cloud</strong> to retrieve the latest version.";
-          DOM.diagMsgBox.className = "diag-msg-box warning";
-        } else {
-          DOM.diagMsgBox.innerHTML = "<strong>Local database is newer.</strong> We recommend clicking <strong>Push to Cloud</strong> to save your current watches to the cloud.";
-          DOM.diagMsgBox.className = "diag-msg-box warning";
-        }
-      } else {
-        DOM.diagMsgBox.innerHTML = "<strong>Fully in sync.</strong> The local browser and GitHub Gist match perfectly.";
-        DOM.diagMsgBox.className = "diag-msg-box success";
-      }
-      DOM.diagMsgBox.style.display = "block";
-    } else {
-      DOM.diagCloudCount.textContent = "0";
-      DOM.diagCloudTime.textContent = "File not initialized";
-      DOM.diagMsgBox.innerHTML = "<strong>Cloud database file not found in Gist.</strong> Click <strong>Push to Cloud</strong> to initialize it with your current local watches.";
-      DOM.diagMsgBox.className = "diag-msg-box warning";
-      DOM.diagMsgBox.style.display = "block";
-    }
-  } catch (error) {
-    DOM.diagCloudTime.textContent = "Error";
-    DOM.diagMsgBox.innerHTML = `<strong>Failed to check cloud state:</strong> ${escapeHtml(error.message)}`;
-    DOM.diagMsgBox.className = "diag-msg-box error";
-    DOM.diagMsgBox.style.display = "block";
-  }
-}
-
-async function forcePullFromCloud() {
-  const confirmed = confirm("Are you sure you want to overwrite your local wishlist with the data from the cloud? Any local changes not pushed will be permanently lost.");
-  if (!confirmed) return;
-
-  await syncWithGist(false, true);
-  updateDiagnosticsUI();
-}
-
-async function forcePushToCloud() {
-  const confirmed = confirm("Are you sure you want to overwrite the cloud database with your local wishlist? This will replace the Gist data on GitHub.");
-  if (!confirmed) return;
-
-  const { githubPat, gistId } = STATE.settings;
-  if (!githubPat || !gistId) {
-    showToast("Push Failed", "Credentials not configured.", "error");
-    return;
-  }
-
-  const loaderToastId = showToast("Pushing Database", "Uploading local data to GitHub...", "loading");
-  try {
-    STATE.lastUpdated = Date.now();
-    saveLocalState(false);
-
-    await pushStateToGist(githubPat, gistId);
-    dismissToast(loaderToastId);
-    showToast("Push Successful", "Successfully pushed local updates to cloud.", "success");
-    updateDiagnosticsUI();
-    updateSyncUIStatus("online");
-  } catch (error) {
-    console.error("Force push failed:", error);
-    dismissToast(loaderToastId);
-    showToast("Push Failed", error.message || "Failed to push to Gist", "error");
-  }
-}
-
-async function mergeCloudAndLocal() {
-  const { githubPat, gistId } = STATE.settings;
-  if (!githubPat || !gistId) {
-    showToast("Merge Failed", "Credentials not configured.", "error");
-    return;
-  }
-
-  const loaderToastId = showToast("Merging Databases", "Fetching and merging databases...", "loading");
-  try {
-    const response = await fetch(`https://api.github.com/gists/${gistId}`, {
-      method: "GET",
-      headers: {
-        "Authorization": `token ${githubPat}`,
-        "Accept": "application/vnd.github.v3+json"
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error(`GitHub API returned ${response.status}`);
-    }
-
-    const gistData = await response.json();
-    const fileName = "grail_tracker_watches.json";
-    let remoteWatches = [];
-
-    if (gistData.files && gistData.files[fileName]) {
-      const remoteData = JSON.parse(gistData.files[fileName].content);
-      remoteWatches = remoteData.watches || [];
-    }
-
-    const localWatches = STATE.watches || [];
-    const mergedMap = new Map();
-
-    const getWatchKey = (w) => {
-      if (w.id) return String(w.id);
-      return `${w.brand.toLowerCase()}_${w.model.toLowerCase()}_${(w.ref || "").toLowerCase()}`;
-    };
-
-    remoteWatches.forEach(w => {
-      mergedMap.set(getWatchKey(w), w);
-    });
-
-    localWatches.forEach(w => {
-      mergedMap.set(getWatchKey(w), w);
-    });
-
-    const mergedWatches = Array.from(mergedMap.values());
-
-    STATE.watches = mergedWatches;
-    STATE.lastUpdated = Date.now();
-    
-    const serialized = JSON.stringify({
-      watches: STATE.watches,
-      lastUpdated: STATE.lastUpdated,
-      settings: STATE.settings,
-      viewMode: STATE.viewMode
-    });
-    localStorage.setItem(STORAGE_KEY, serialized);
-
-    await pushStateToGist(githubPat, gistId);
-    
-    dismissToast(loaderToastId);
-    showToast("Merge Successful", `Merged databases. Total watches: ${mergedWatches.length}`, "success");
-    renderWatches();
-    updateDiagnosticsUI();
-    updateSyncUIStatus("online");
-  } catch (error) {
-    console.error("Merge failed:", error);
-    dismissToast(loaderToastId);
-    showToast("Merge Failed", error.message || "Failed to merge databases", "error");
   }
 }

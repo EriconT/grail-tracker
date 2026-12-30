@@ -2,7 +2,7 @@
 
 A premium, glassmorphic single-page web application designed for watch enthusiasts to keep track of, admire, and daydream about their future acquisitions.
 
-The application runs entirely in your web browser, caching your watches in local storage, and synchronizing them across devices (mobile, tablet, desktop) using a private **GitHub Gist**.
+The application runs entirely in your web browser, and stores your watches in **Firebase Firestore**, so changes appear on all your devices (mobile, tablet, desktop) right away. It shares its Firebase project and sign-in with [Watch Collection](https://github.com/EriconT/watch-collection).
 
 ---
 
@@ -10,13 +10,14 @@ The application runs entirely in your web browser, caching your watches in local
 
 - **Read-Only Exhibition Gallery & Owner Admin Modes**:
   - **Exhibition Gallery Mode**: A pristine, read-only mode for visitors and friends to explore and admire your collection without risk of editing or deleting entries.
-  - **Owner Admin Mode**: Enter your private GitHub Gist credentials in Settings to unlock full management controls (adding, editing, reordering, and deleting watches).
+  - **Owner Admin Mode**: Sign in from Settings to add, edit and delete watches. Deleted watches can be restored.
 - **Refined Luxury Layout & Responsive Header**:
   - **Desktop Alignment**: Header action controls (Exhibition/Owner toggle pill, Add Watch button, Settings) are neatly aligned to the right underneath the summary stats pills (Total Value, Wishlist, Cloud Sync). Title and logo align seamlessly with the top pill row.
   - **Mobile Layout**: Optimized 2-row layout featuring a smooth, touch-friendly horizontal pill track for summary stats, guaranteeing all text and values stay perfectly contained without squishing or wrapping.
 - **Smart Autocomplete & Wikipedia Integration**: Search inputs query iconic watch catalogs or Wikipedia's API to automatically populate brand, model, case size, movement, notes, and high-quality images.
 - **Dynamic Stats Board**: Live summary indicators tracking Total Wishlist Estimated Value, Watch Count, and Cloud Sync status.
-- **Real-Time Cloud Synchronization**: Cross-device sync powered by a private GitHub Gist with instant status notifications and manual refresh capability.
+- **Live Sync**: Changes appear on every open device, and edits made offline sync when the connection returns.
+- **Works Offline**: Opens without a connection, with the watches already seen on that device.
 - **Data Portability & Porting**: Complete JSON backup export and import to preserve your data offline.
 
 ---
@@ -35,6 +36,9 @@ You can host this app on GitHub for free in less than 2 minutes:
      - `style.css`
      - `app.js`
      - `favicon.png`
+     - `firebase-config.js`
+     - `sw.js`
+     - the `vendor` folder
      - `README.md`
    - Commit the changes to your `main` branch.
 
@@ -48,37 +52,34 @@ You can host this app on GitHub for free in less than 2 minutes:
 
 ---
 
-## 🔄 How to Setup Cross-Device Syncing & Owner Mode
+## 🔥 Firebase Setup
 
-To sync your wishlist across your phone, tablet, and computer (and unlock Owner Admin Mode), use a private GitHub Gist as a secure cloud database:
+Grail Tracker uses the same Firebase project as Watch Collection, so there is no new project or account to create.
 
-### Step 1: Create a Personal Access Token (PAT)
-1. Go to your GitHub account and click on your profile picture in the top-right, then select **Settings**.
-2. Scroll to the bottom of the left sidebar and click **Developer settings**.
-3. Under **Personal Access Tokens**, click **Tokens (classic)**.
-4. Click **Generate new token** -> **Generate new token (classic)**.
-5. Give the token a name (e.g., `Grail Tracker Sync`).
-6. Under scopes, select the checkbox next to **gist** (this is the only permission the token needs).
-7. Scroll to the bottom and click **Generate token**.
-8. **Copy the token** (e.g., `ghp_xxxxxxxxxxxx`). *Keep it safe, as GitHub won't show it to you again.*
+1. **Publish the rules.** Open [console.firebase.google.com](https://console.firebase.google.com) > your project > **Firestore Database > Rules**. Copy your user ID from the rules that are there now, paste the contents of this repository's `firestore.rules`, replace `YOUR_USER_ID` with that ID, and click **Publish**.
+2. **Sign in.** Open Grail Tracker > **Settings** and use your Watch Collection email and password.
+3. **Import your watches.** In Settings, click **Import from Gist**. If the old version left watches in this browser, **Import from This Browser** adds any that never reached the Gist. Importing only adds missing watches, so it is safe to repeat.
+4. **Clean up.** Once everything is there, delete the old token at [github.com/settings/tokens](https://github.com/settings/tokens). The app no longer needs it.
 
-### Step 2: Configure Owner Admin Mode
-1. Open your Grail Tracker site.
-2. Click the **Settings** gear icon in the top right.
-3. Paste your generated token into the **GitHub Personal Access Token (PAT)** field.
-4. Click **Create Private Gist for Me**. The app will automatically connect to GitHub, create a secure Gist, upload your watch list, and generate a Gist ID.
-5. Click **Save Settings**.
-6. **You're done!** The mode pill in the header will switch to **Owner Admin Mode** with full editing rights, and the status bar will show *"Cloud Sync Connected"*.
+> ⚠️ Publishing rules replaces all of them. From now on publish only this repository's `firestore.rules`, which covers both apps. Publishing the one from Watch Collection would lock Grail Tracker out until this one is published again.
 
-### Step 3: Connect Other Devices / Share Read-Only Gallery
-- **To manage on another device**: Paste the **same PAT** and **same Gist ID** in Settings to unlock Owner Admin Mode and sync live.
-- **To share as Exhibition Gallery**: Share your live app URL without providing credentials. Visitors will experience a sleek, read-only exhibition view.
+The values in `firebase-config.js` are not secret. The rules are what protect the data: anyone can view the gallery, only your account can change it. To make viewing private too, follow the comment in `firestore.rules`.
+
+## 🗂 How the Data Is Stored
+
+Each watch is a document in the `grails` collection. Names starting with `_` are internal; `_deletedAt` is set when a watch is deleted. Watch Collection's data (`watches`, `watchCosts`, `photos`) is separate and never touched.
 
 ---
 
 ## 🛠️ Technical Details & Stack
 - Built with standard **HTML5**, **Vanilla CSS**, and **ES6 JavaScript**.
-- Icons powered by **Lucide Icons**.
+- Data and sign-in by **Firebase Firestore** and **Authentication**. `vendor/firebase.js` is the bundled SDK (v13.5.1), the same file as in Watch Collection. Keep the two on the same version: on the same site they share one offline cache.
+- Icons powered by **Lucide Icons** (v1.97.0). `vendor/lucide.js` contains only the icons listed in `vendor/lucide-entry.js`. To rebuild it:
+
+  ```bash
+  npm install lucide@1.97.0 esbuild && npx esbuild vendor/lucide-entry.js --bundle --minify --format=esm --target=es2020 --legal-comments=eof --outfile=vendor/lucide.js
+  ```
+
 - Typography featuring **Bodoni Moda**, **Cinzel**, and **Inter** loaded via **Google Fonts**.
-- Offline capabilities using browser `LocalStorage`.
+- `sw.js` keeps a copy of the app on the device. After a new version is published, the next launch still shows the old one, downloads the update and asks for a reload. If you add a new file the app needs, add it to `FILES` in `sw.js`.
 - Cross-origin Wikipedia requests via `origin=*` search APIs.
