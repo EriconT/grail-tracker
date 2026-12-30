@@ -1,6 +1,6 @@
 # Grail Tracker 🧭⌚
 
-A premium, glassmorphic single-page web application designed for watch enthusiasts to keep track of, admire, and daydream about their future acquisitions.
+A wishlist of the watches you dream of owning, laid out like an old watch catalogue on near-black pages.
 
 The application runs entirely in your web browser, and stores your watches in **Firebase Firestore**, so changes appear on all your devices (mobile, tablet, desktop) right away. It shares its Firebase project and sign-in with [Watch Collection](https://github.com/EriconT/watch-collection).
 
@@ -8,14 +8,11 @@ The application runs entirely in your web browser, and stores your watches in **
 
 ## 🌟 Key Features
 
-- **Read-Only Exhibition Gallery & Owner Admin Modes**:
-  - **Exhibition Gallery Mode**: A pristine, read-only mode for visitors and friends to explore and admire your collection without risk of editing or deleting entries.
-  - **Owner Admin Mode**: Sign in from Settings to add, edit and delete watches. Deleted watches can be restored.
-- **Refined Luxury Layout & Responsive Header**:
-  - **Desktop Alignment**: Header action controls (Exhibition/Owner toggle pill, Add Watch button, Settings) are neatly aligned to the right underneath the summary stats pills (Total Value, Wishlist, Cloud Sync). Title and logo align seamlessly with the top pill row.
-  - **Mobile Layout**: Optimized 2-row layout featuring a smooth, touch-friendly horizontal pill track for summary stats, guaranteeing all text and values stay perfectly contained without squishing or wrapping.
+- **Catalogue and details**: Photos, names and prices in a grid. The chosen watch opens beside it on a computer and over it on a phone, with arrows to leaf through.
+- **Photos that fit in**: A watch on a plain white or transparent background is cut out and placed on the dark page. Photos with their own setting fill the frame. This happens on your device (`photos.js`); if a shop doesn't let other pages read its photo, it is shown as it is. A drawing stands in when there is no photo.
+- **Search, movement filter and sorting**: The total in the header follows what is shown.
+- **Visitors look, the owner edits**: Anyone can browse. Sign in from Settings to add, edit, delete or mark a watch as acquired. Deleted watches can be restored.
 - **Smart Autocomplete & Wikipedia Integration**: Search inputs query iconic watch catalogs or Wikipedia's API to automatically populate brand, model, case size, movement, notes, and high-quality images.
-- **Dynamic Stats Board**: Live summary indicators tracking Total Wishlist Estimated Value, Watch Count, and Cloud Sync status.
 - **Live Sync**: Changes appear on every open device, and edits made offline sync when the connection returns.
 - **Works Offline**: Opens without a connection, with the watches already seen on that device.
 - **Data Portability & Porting**: Complete JSON backup export and import to preserve your data offline.
@@ -35,6 +32,7 @@ You can host this app on GitHub for free in less than 2 minutes:
      - `index.html`
      - `style.css`
      - `app.js`
+     - `photos.js`
      - `favicon.png`
      - `firebase-config.js`
      - `sw.js`
@@ -80,6 +78,6 @@ Each watch is a document in the `grails` collection. Names starting with `_` are
   npm install lucide@1.97.0 esbuild && npx esbuild vendor/lucide-entry.js --bundle --minify --format=esm --target=es2020 --legal-comments=eof --outfile=vendor/lucide.js
   ```
 
-- Typography featuring **Bodoni Moda**, **Cinzel**, and **Inter** loaded via **Google Fonts**.
+- Typography featuring **Libre Caslon Text** and **Archivo** loaded via **Google Fonts**.
 - `sw.js` keeps a copy of the app on the device. After a new version is published, the next launch still shows the old one, downloads the update and asks for a reload. If you add a new file the app needs, add it to `FILES` in `sw.js`.
 - Cross-origin Wikipedia requests via `origin=*` search APIs.

@@ -3,169 +3,84 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Grail Tracker — Admire Your Dream Collection</title>
-  <!-- Google Fonts: Bodoni Moda, Cinzel (high-fashion editorial luxury), Plus Jakarta Sans, Inter -->
+  <title>Grail Tracker</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:ital,opsz,wght@0,6..96,400..900;1,6..96,400..900&family=Cinzel:wght@400;600;700;800;900&family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400..700&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
   <link rel="modulepreload" href="vendor/firebase.js">
   <link rel="modulepreload" href="vendor/lucide.js">
-  <link rel="icon" type="image/png" href="favicon.png?v=2.1.0">
-  <link rel="apple-touch-icon" href="favicon.png?v=2.1.0">
+  <link rel="modulepreload" href="photos.js">
+  <link rel="icon" type="image/png" href="favicon.png?v=3.0.0">
+  <link rel="apple-touch-icon" href="favicon.png?v=3.0.0">
+  <meta name="theme-color" content="#14110d">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Grail Tracker">
-  <link rel="stylesheet" href="style.css?v=2.1.0">
+  <link rel="stylesheet" href="style.css?v=3.0.0">
 </head>
 <body>
 
-  <!-- App Container -->
+  <!-- The catalogue -->
   <div class="app-layout">
-    
-    <!-- Top Header -->
     <header class="app-header">
-      <div class="header-logo">
-        <img src="favicon.png?v=2.1.0" alt="Grail Tracker Logo" class="logo-icon">
-        <h1>Grail <span class="accent-text">Tracker</span></h1>
+      <div class="masthead">
+        <h1>Grail Tracker</h1>
+        <p><span id="summary">Opening the catalogue</span> <span id="sync-status-text" role="status">Connecting...</span></p>
       </div>
-      
-      <!-- Right Header Panel: Stats & Actions -->
-      <div class="header-right-panel">
-        <!-- Stats Bar (Summary Cards) -->
-        <div class="header-stats">
-          <div class="stat-badge tooltip" title="Total estimated cost of all watches in your list">
-            <i data-lucide="dollar-sign"></i>
-            <div class="stat-content">
-              <span class="stat-label">Total Value</span>
-              <span class="stat-value" id="stat-total-value">$0</span>
-            </div>
-          </div>
-          
-          <div class="stat-badge">
-            <i data-lucide="watch"></i>
-            <div class="stat-content">
-              <span class="stat-label">Wishlist</span>
-              <span class="stat-value" id="stat-count">0 Watches</span>
-            </div>
-          </div>
-
-          <div class="stat-badge sync-stat-badge" id="sync-status-bar">
-            <i data-lucide="cloud-off" id="sync-badge-icon"></i>
-            <div class="stat-content">
-              <span class="stat-label">Cloud Sync</span>
-              <span class="stat-value sync-stat-val" id="sync-status-text">Connecting...</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Header Actions -->
-        <div class="header-actions">
-          <button id="btn-admin-login" class="btn btn-exhibition-pill" title="Account">
-            <i data-lucide="shield-check" id="admin-status-icon"></i>
-            <span id="admin-status-text">Exhibition Gallery</span>
-          </button>
-
-          <div class="header-buttons-group">
-            <button id="btn-add-watch" class="btn btn-primary admin-only">
-              <i data-lucide="plus"></i>
-              <span>Add Watch</span>
-            </button>
-            <button id="btn-settings" class="btn btn-secondary" title="Account & Settings" aria-label="Account and settings">
-              <i data-lucide="settings"></i>
-            </button>
-          </div>
-        </div>
+      <input type="search" id="search-filter" aria-label="Search the catalogue" placeholder="Search the catalogue">
+      <div class="header-actions">
+        <button id="btn-add-watch" class="btn btn-primary admin-only">Add watch</button>
+        <button id="btn-settings" class="btn-round" title="Account and settings" aria-label="Account and settings">
+          <i data-lucide="settings"></i>
+        </button>
       </div>
     </header>
 
-    <!-- Main Content Area -->
-    <main class="main-content">
-      
-      <!-- Filter and Sort Controls -->
-      <div class="controls-bar">
-        <div class="search-box">
-          <i data-lucide="search"></i>
-          <input type="text" id="search-filter" aria-label="Filter watches" placeholder="Filter wishlist by name, brand, reference...">
-        </div>
-        <div class="filter-actions">
-          <select id="sort-by" aria-label="Sort watches">
-            <option value="price-asc">Price: Low to High</option>
-            <option value="price-desc">Price: High to Low</option>
-            <option value="brand-asc">Brand: A to Z</option>
-            <option value="date-added">Date Added</option>
-          </select>
-          <div class="view-toggles">
-            <button id="view-grid" class="btn-icon active" title="Grid View" aria-label="Grid view">
-              <i data-lucide="layout-grid"></i>
-            </button>
-            <button id="view-list" class="btn-icon" title="List View" aria-label="List view">
-              <i data-lucide="list"></i>
-            </button>
-          </div>
-        </div>
+    <div class="controls-bar">
+      <div id="movement-filter" role="group" aria-label="Movement"></div>
+      <select id="sort-by" aria-label="Sort watches">
+        <option value="price-asc">Lowest price</option>
+        <option value="price-desc">Highest price</option>
+        <option value="brand-asc">Brand</option>
+        <option value="date-added">Newest</option>
+      </select>
+    </div>
+
+    <main>
+      <div class="watches-container" id="watches-container">
+        <!-- Empty frames until the watches arrive -->
+        <div class="item"><span class="plate"></span></div>
+        <div class="item"><span class="plate"></span></div>
+        <div class="item"><span class="plate"></span></div>
+        <div class="item"><span class="plate"></span></div>
+        <div class="item"><span class="plate"></span></div>
+        <div class="item"><span class="plate"></span></div>
+        <div class="item"><span class="plate"></span></div>
+        <div class="item"><span class="plate"></span></div>
       </div>
 
-      <!-- Watch Grid/List Container -->
-      <div class="watches-container grid-view" id="watches-container">
-        <!-- Watches injected dynamically via JavaScript -->
-        
-        <!-- Skeleton Loaders (shown during initial sync) -->
-        <div class="watch-card skeleton-card">
-          <div class="skeleton-img"></div>
-          <div class="skeleton-text title"></div>
-          <div class="skeleton-text subtitle"></div>
-          <div class="skeleton-text stats"></div>
-        </div>
-        <div class="watch-card skeleton-card">
-          <div class="skeleton-img"></div>
-          <div class="skeleton-text title"></div>
-          <div class="skeleton-text subtitle"></div>
-          <div class="skeleton-text stats"></div>
-        </div>
-        <div class="watch-card skeleton-card">
-          <div class="skeleton-img"></div>
-          <div class="skeleton-text title"></div>
-          <div class="skeleton-text subtitle"></div>
-          <div class="skeleton-text stats"></div>
+      <div class="empty-state" id="empty-state" hidden>
+        <h2 id="empty-title"></h2>
+        <p id="empty-message"></p>
+        <div class="button-row" id="empty-actions">
+          <button id="btn-empty-add" class="btn btn-primary admin-only">Add your first watch</button>
+          <button id="btn-load-demo" class="btn btn-outline admin-only">Load sample watches</button>
         </div>
       </div>
-
-      <!-- Empty State View -->
-      <div class="empty-state" id="empty-state" style="display: none;">
-        <div class="empty-illustration">
-          <i data-lucide="compass" class="compass-pulse"></i>
-        </div>
-        <h2 id="empty-title">Start Your Horological Journey</h2>
-        <p id="empty-message">Your wishlist is currently empty. Add watches you dream of owning one day and admire them here.</p>
-        <div class="empty-actions" id="empty-actions">
-          <button id="btn-empty-add" class="btn btn-primary admin-only">
-            <i data-lucide="plus"></i> Add Your First Watch
-          </button>
-          <button id="btn-load-demo" class="btn btn-outline admin-only">
-            <i data-lucide="sparkles"></i> Load Demo Collection
-          </button>
-        </div>
-      </div>
-
     </main>
 
-    <!-- Footer -->
-    <footer class="app-footer">
-      <p>&copy; 2026 Grail Tracker. Designed with watch passion.</p>
-      <div class="footer-links">
-        <span class="sync-indicator-dot" id="sync-dot"></span>
-        <span id="footer-sync-msg">Connecting...</span>
-      </div>
-    </footer>
-
+    <footer class="app-footer" id="footer-sync-msg">Connecting...</footer>
   </div>
+
+  <!-- Details: beside the catalogue on a computer, over it on a phone. Filled by app.js. -->
+  <aside class="side" id="side" aria-label="Watch details" tabindex="-1"></aside>
 
   <!-- Add/Edit Watch Modal -->
   <div class="modal-backdrop" id="modal-watch">
     <div class="modal-container" role="dialog" aria-modal="true" aria-labelledby="modal-watch-title" tabindex="-1">
       <div class="modal-header">
-        <h2 id="modal-watch-title">Add Dream Watch</h2>
-        <button class="btn-close-modal" aria-label="Close" id="btn-close-watch-modal">
+        <h2 id="modal-watch-title">Add a watch</h2>
+        <button class="btn-round" aria-label="Close" id="btn-close-watch-modal">
           <i data-lucide="x"></i>
         </button>
       </div>
@@ -174,16 +89,16 @@
         
         <!-- Autocomplete Search Input -->
         <div class="form-group autocomplete-group">
-          <label for="watch-search-input">Search & Autopopulate Watch Details</label>
+          <label for="watch-search-input">Find a watch to fill in the form</label>
           <div class="search-input-wrapper">
             <i data-lucide="search" class="search-field-icon"></i>
-            <input type="text" id="watch-search-input" placeholder="Type a watch name (e.g. Rolex Submariner, Speedmaster)..." autocomplete="off">
-            <div id="search-spinner" class="spinner" style="display: none;"></div>
+            <input type="text" id="watch-search-input" placeholder="e.g. Rolex Submariner" autocomplete="off">
+            <div id="search-spinner" class="spinner" hidden></div>
           </div>
-          <p class="form-tip" id="search-form-tip">Searches our curated catalog and Wikipedia dynamically to autofill details, specifications, and images.</p>
+          <p class="form-tip" id="search-form-tip">Searches a small built-in list and Wikipedia.</p>
           
           <!-- Autocomplete Dropdown Options -->
-          <div class="autocomplete-dropdown" id="autocomplete-dropdown" style="display: none;">
+          <div class="autocomplete-dropdown" id="autocomplete-dropdown" hidden>
             <!-- Matches populated dynamically -->
           </div>
         </div>
@@ -200,18 +115,18 @@
               <input type="text" id="watch-brand" required placeholder="e.g. Omega">
             </div>
             <div class="form-group">
-              <label for="watch-model">Model Name <span class="required">*</span></label>
+              <label for="watch-model">Model <span class="required">*</span></label>
               <input type="text" id="watch-model" required placeholder="e.g. Speedmaster Professional">
             </div>
           </div>
 
           <div class="form-row">
             <div class="form-group">
-              <label for="watch-ref">Reference Number</label>
+              <label for="watch-ref">Reference</label>
               <input type="text" id="watch-ref" placeholder="e.g. 310.30.42.50.01.002">
             </div>
             <div class="form-group">
-              <label for="watch-price">Target Price (USD) <span class="required">*</span></label>
+              <label for="watch-price">Price (USD) <span class="required">*</span></label>
               <div class="price-input-wrapper">
                 <span class="currency-symbol">$</span>
                 <input type="number" id="watch-price" required min="0" placeholder="7600">
@@ -221,38 +136,38 @@
 
           <div class="form-row">
             <div class="form-group">
-              <label for="watch-dial">Dial Size (mm)</label>
+              <label for="watch-dial">Case size (mm)</label>
               <input type="text" id="watch-dial" placeholder="e.g. 42mm">
             </div>
             <div class="form-group">
-              <label for="watch-lug">Lug-to-Lug (mm)</label>
+              <label for="watch-lug">Lug to lug (mm)</label>
               <input type="text" id="watch-lug" placeholder="e.g. 47.2mm">
             </div>
           </div>
 
           <div class="form-row">
             <div class="form-group">
-              <label for="watch-movement">Movement Type</label>
+              <label for="watch-movement">Movement</label>
               <input type="text" id="watch-movement" placeholder="e.g. Manual Caliber 3861">
             </div>
             <div class="form-group">
-              <label for="watch-strap">Strap / Bracelet</label>
+              <label for="watch-strap">Strap or bracelet</label>
               <input type="text" id="watch-strap" placeholder="e.g. Brushed Steel Bracelet">
             </div>
           </div>
 
           <div class="form-group">
-            <label for="watch-image">Watch Image URL</label>
-            <input type="url" id="watch-image" placeholder="https://images.unsplash.com/...">
-            <p class="form-tip">Provide a direct link to a watch image. You can also paste any web image link.</p>
+            <label for="watch-image">Photo link</label>
+            <input type="url" id="watch-image" placeholder="https://">
+            <p class="form-tip">A direct link to a photo. Photos on a plain white or transparent background are cut out when the shop allows it.</p>
             
             <!-- Image Preview Box -->
             <div class="image-preview-box" id="image-preview-container">
               <div class="no-preview-placeholder">
                 <i data-lucide="image"></i>
-                <span>Image Preview</span>
+                <span>Photo preview</span>
               </div>
-              <img id="image-preview" alt="Watch Preview" style="display: none;">
+              <img id="image-preview" alt="Photo preview" hidden>
             </div>
           </div>
 
@@ -260,24 +175,24 @@
             <div class="form-group">
               <label for="watch-status">Status</label>
               <select id="watch-status">
-                <option value="wished">Dreaming / Wishlist</option>
-                <option value="acquired">Acquired! 🎉</option>
+                <option value="wished">On the wishlist</option>
+                <option value="acquired">Acquired</option>
               </select>
             </div>
             <div class="form-group">
-              <label for="watch-website">Official Website / Retail Link</label>
+              <label for="watch-website">Website</label>
               <input type="url" id="watch-website" placeholder="https://www.omega-watches.com/...">
             </div>
           </div>
 
           <div class="form-group">
-            <label for="watch-notes">Daydream Journal & Notes</label>
-            <textarea id="watch-notes" rows="3" placeholder="Why do you love this watch? What milestones or occasions are you linking to its acquisition?"></textarea>
+            <label for="watch-notes">Journal</label>
+            <textarea id="watch-notes" rows="3" placeholder="Why do you want this watch?"></textarea>
           </div>
 
           <div class="modal-footer">
             <button type="button" class="btn btn-outline" id="btn-cancel-watch">Cancel</button>
-            <button type="submit" class="btn btn-primary" id="btn-save-watch">Save to Wishlist</button>
+            <button type="submit" class="btn btn-primary" id="btn-save-watch">Save watch</button>
           </div>
 
         </form>
@@ -290,19 +205,14 @@
   <div class="modal-backdrop" id="modal-settings">
     <div class="modal-container" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title" tabindex="-1">
       <div class="modal-header">
-        <h2 id="modal-settings-title">Account & Settings</h2>
-        <button class="btn-close-modal" aria-label="Close" id="btn-close-settings-modal">
+        <h2 id="modal-settings-title">Account and settings</h2>
+        <button class="btn-round" aria-label="Close" id="btn-close-settings-modal">
           <i data-lucide="x"></i>
         </button>
       </div>
       
       <div class="modal-body">
         
-        <!-- Mode Status Pill -->
-        <div id="settings-mode-badge" class="settings-mode-pill exhibition">
-          <i data-lucide="globe"></i> Mode: <strong>Exhibition Mode</strong> (Read-Only Gallery)
-        </div>
-
         <!-- Account -->
         <form id="sign-in-form" class="watch-form">
           <p class="form-tip">Sign in to add, edit or delete watches. It is the same account as Watch Collection.</p>
@@ -315,20 +225,20 @@
             <input type="password" id="sign-in-password" autocomplete="current-password" required>
           </div>
           <p id="sign-in-message" class="diag-msg-box" role="alert" hidden></p>
-          <div class="settings-actions-group">
+          <div class="button-row">
             <button type="submit" id="btn-sign-in" class="btn btn-primary">
-              <i data-lucide="log-in"></i> Sign In
+              <i data-lucide="log-in"></i> Sign in
             </button>
-            <button type="button" id="btn-reset-password" class="btn btn-outline">Forgot Password?</button>
+            <button type="button" id="btn-reset-password" class="btn btn-outline">Forgot password?</button>
           </div>
         </form>
 
         <div id="signed-in-panel" hidden>
           <p class="account-line">Signed in as <strong id="account-email"></strong></p>
           <p id="not-owner-message" class="diag-msg-box error" hidden>This account can't edit the collection. If it's yours, put this user ID in the Firestore rules, publish them, then reload: <code id="account-uid"></code></p>
-          <div class="settings-actions-group">
+          <div class="button-row">
             <button id="btn-sign-out" class="btn btn-outline">
-              <i data-lucide="log-out"></i> Sign Out
+              <i data-lucide="log-out"></i> Sign out
             </button>
           </div>
         </div>
@@ -336,137 +246,47 @@
         <div class="admin-only">
           <hr class="form-divider">
 
-          <h3>Import Watches</h3>
+          <h3>Import watches</h3>
           <p class="form-tip">Adds watches that are not in the database yet. Existing ones are never changed.</p>
           <div class="form-group import-group">
             <label for="import-gist-id">Old Gist ID</label>
             <input type="text" id="import-gist-id" autocomplete="off">
           </div>
-          <div class="settings-actions-group">
-            <button id="btn-import-gist" class="btn btn-secondary">
+          <div class="button-row">
+            <button id="btn-import-gist" class="btn btn-outline">
               <i data-lucide="download-cloud"></i> Import from Gist
             </button>
             <label for="import-json-file" class="btn btn-outline btn-file-label">
-              <i data-lucide="upload"></i> Import JSON Backup
+              <i data-lucide="upload"></i> Import JSON backup
               <input type="file" id="import-json-file" accept=".json" class="visually-hidden">
             </label>
             <button id="btn-import-device" class="btn btn-outline" hidden>
-              <i data-lucide="hard-drive"></i> Import from This Browser
+              <i data-lucide="hard-drive"></i> Import from this browser
             </button>
           </div>
           <p class="form-tip" id="import-device-info" hidden></p>
 
           <hr class="form-divider">
 
-          <h3>Recently Deleted</h3>
+          <h3>Recently deleted</h3>
           <ul id="trash-list" class="trash-list"></ul>
         </div>
 
         <hr class="form-divider">
 
         <h3>Backup</h3>
-        <div class="settings-actions-group import-group">
+        <div class="button-row import-group">
           <button id="btn-export-json" class="btn btn-outline">
-            <i data-lucide="download"></i> Export JSON Backup
+            <i data-lucide="download"></i> Export JSON backup
           </button>
         </div>
 
         <hr class="form-divider">
-        <div class="debug-console-section" style="margin-top: 1rem;">
-          <button id="btn-toggle-debug" class="btn btn-outline" style="width: 100%; justify-content: center;">
-            <i data-lucide="terminal"></i> Show Debug Logs
+        <div>
+          <button id="btn-toggle-debug" class="btn btn-outline">
+            <i data-lucide="terminal"></i> Show debug logs
           </button>
-          <pre id="debug-log-viewer" style="display: none; background: var(--bg-sync-bar, #1a1a1a); color: var(--text-secondary, #ccc); font-family: monospace; font-size: 0.7rem; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-sm); max-height: 200px; overflow-y: auto; text-align: left; white-space: pre-wrap; margin-top: 0.5rem;"></pre>
-        </div>
-
-      </div>
-    </div>
-  </div>
-
-  <!-- Watch Inspect/Details Drawer Modal -->
-  <div class="modal-backdrop" id="modal-inspect">
-    <div class="modal-container inspect-container" role="dialog" aria-modal="true" aria-labelledby="inspect-model" tabindex="-1">
-      <div class="modal-header">
-        <div class="inspect-title-group">
-          <span class="inspect-brand" id="inspect-brand">Omega</span>
-          <h2 id="inspect-model">Speedmaster Moonwatch</h2>
-          <span class="inspect-ref" id="inspect-ref">Ref. 310.30.42.50.01.002</span>
-        </div>
-        <button class="btn-close-modal" aria-label="Close" id="btn-close-inspect">
-          <i data-lucide="x"></i>
-        </button>
-      </div>
-      
-      <div class="modal-body inspect-body">
-        
-        <div class="inspect-main-layout">
-          
-          <div class="inspect-image-column">
-            <div class="inspect-image-wrapper">
-              <img id="inspect-image" alt="Watch Image">
-
-            </div>
-            <div class="inspect-price-tag" id="inspect-price">$7,600</div>
-          </div>
-          
-          <div class="inspect-details-column">
-            <h3>Specifications</h3>
-            
-            <div class="specs-table">
-              <div class="spec-row">
-                <span class="spec-name">Brand</span>
-                <span class="spec-desc" id="inspect-spec-brand">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Model</span>
-                <span class="spec-desc" id="inspect-spec-model">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Reference #</span>
-                <span class="spec-desc" id="inspect-spec-ref">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Dial Size</span>
-                <span class="spec-desc" id="inspect-spec-dial">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Lug-to-Lug</span>
-                <span class="spec-desc" id="inspect-spec-lug">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Movement</span>
-                <span class="spec-desc" id="inspect-spec-movement">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Strap / Bracelet</span>
-                <span class="spec-desc" id="inspect-spec-strap">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Wishlist Status</span>
-                <span class="spec-desc" id="inspect-spec-status">-</span>
-              </div>
-              <div class="spec-row">
-                <span class="spec-name">Website</span>
-                <span class="spec-desc" id="inspect-spec-website">-</span>
-              </div>
-            </div>
-
-            <div class="inspect-notes-section">
-              <h3>Daydream Journal</h3>
-              <p id="inspect-notes">Why I want this watch details go here...</p>
-            </div>
-
-            <div class="inspect-footer-actions admin-only">
-              <button class="btn btn-outline" id="btn-inspect-edit">
-                <i data-lucide="edit-3"></i> Edit Watch
-              </button>
-              <button class="btn btn-danger-outline" id="btn-inspect-delete">
-                <i data-lucide="trash-2"></i> Delete
-              </button>
-            </div>
-
-          </div>
-
+          <pre id="debug-log-viewer" hidden></pre>
         </div>
 
       </div>
@@ -479,7 +299,7 @@
   </div>
 
   <!-- App Script Entry -->
-  <script type="module" src="app.js?v=2.1.0"></script>
+  <script type="module" src="app.js?v=3.0.0"></script>
   <script>
     // Kept apart from app.js so that updates still arrive if app.js itself ever breaks.
     if ('serviceWorker' in navigator) {

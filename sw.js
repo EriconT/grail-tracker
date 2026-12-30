@@ -5,7 +5,7 @@
 const SHELL = 'grail-shell';
 const PHOTOS = 'grail-photos';
 const MAX_PHOTOS = 60;
-const FILES = ['./', 'style.css', 'app.js', 'firebase-config.js', 'vendor/firebase.js', 'vendor/lucide.js', 'favicon.png'];
+const FILES = ['./', 'style.css', 'app.js', 'photos.js', 'firebase-config.js', 'vendor/firebase.js', 'vendor/lucide.js', 'favicon.png'];
 
 async function download() {
     const responses = await Promise.all(FILES.map(file => fetch(file, { cache: 'no-cache' })));
@@ -33,7 +33,8 @@ async function checkForUpdate() {
 async function photo(request) {
     const cache = await caches.open(PHOTOS);
     const cached = await cache.match(request);
-    if (cached) return cached;
+    // An opaque copy cannot be read, so it is no use to a page that wants to cut the watch out.
+    if (cached && !(request.mode === 'cors' && cached.type === 'opaque')) return cached;
     const response = await fetch(request);
     // Photos from other sites are "opaque": success cannot be read here, so app.js removes any that fail to display.
     if (response.ok || response.type === 'opaque') {
