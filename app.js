@@ -10,6 +10,7 @@ import {
 } from "./vendor/firebase.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { createIcons } from "./vendor/lucide.js";
+import { showPhotos } from "./photos.js";
 
 // Capture Console Logs for On-Device Debugging
 const DEBUG_LOGS = [];
@@ -182,10 +183,6 @@ const OLD_GIST_ID = "a23fffd73a6dab23120b53edf0fe14bf";
 const OLD_GIST_FILE = "grail_tracker_watches.json";
 const OLD_STORAGE_KEY = "grail_tracker_state";
 
-const VIEW_MODE_KEY = "grail_tracker_view";
-
-const NO_IMAGE = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400"><rect width="600" height="400" fill="#0d111c"/><text x="300" y="208" fill="#8d8878" font-family="sans-serif" font-size="26" text-anchor="middle">No image</text></svg>');
-
 // 2. Application State
 // Each watch is one Firestore document in "grails". Names starting with "_" are internal.
 const TEXT_FIELDS = ["brand", "model", "ref", "dial", "lug", "movement", "strap", "image", "status", "website", "notes"];
@@ -197,14 +194,15 @@ const STATE = {
   hasLoaded: false,
   fromServer: false, // false while only the copy on this device is known
   loadError: "",
-  viewMode: "grid"   // 'grid' or 'list'
+  shown: [],         // what the search and filter leave, in order
+  movement: "All",   // the chosen filter
+  openId: null       // the watch in the details panel
 };
 
 let auth = null;
 let db = null;
 let unsubscribe = null;
 let authRun = 0;
-let inspectedId = null;
 let editOriginal = null; // the watch as it was when the edit form opened
 
 // 3. UI Selectors
@@ -213,15 +211,13 @@ const DOM = {
   watchesContainer: document.getElementById("watches-container"),
   emptyState: document.getElementById("empty-state"),
   
-  // Headers Stats
-  statTotalValue: document.getElementById("stat-total-value"),
-  statCount: document.getElementById("stat-count"),
+  summary: document.getElementById("summary"),
+  side: document.getElementById("side"),
   
   // Controls
   searchFilter: document.getElementById("search-filter"),
   sortBy: document.getElementById("sort-by"),
-  viewGrid: document.getElementById("view-grid"),
-  viewList: document.getElementById("view-list"),
+  movementFilter: document.getElementById("movement-filter"),
   
   // Buttons
   btnAddWatch: document.getElementById("btn-add-watch"),
@@ -231,13 +227,11 @@ const DOM = {
   btnCancelWatch: document.getElementById("btn-cancel-watch"),
   btnCloseWatchModal: document.getElementById("btn-close-watch-modal"),
   btnCloseSettingsModal: document.getElementById("btn-close-settings-modal"),
-  btnCloseInspect: document.getElementById("btn-close-inspect"),
   
   // Modals & Forms
   modalWatch: document.getElementById("modal-watch"),
   modalWatchTitle: document.getElementById("modal-watch-title"),
   modalSettings: document.getElementById("modal-settings"),
-  modalInspect: document.getElementById("modal-inspect"),
   
   watchForm: document.getElementById("watch-form"),
   autocompleteDropdown: document.getElementById("autocomplete-dropdown"),
@@ -264,31 +258,8 @@ const DOM = {
   // Settings fields
   btnExportJson: document.getElementById("btn-export-json"),
   
-  // Inspect details
-  inspectBrand: document.getElementById("inspect-brand"),
-  inspectModel: document.getElementById("inspect-model"),
-  inspectRef: document.getElementById("inspect-ref"),
-  inspectImage: document.getElementById("inspect-image"),
-  inspectPrice: document.getElementById("inspect-price"),
-  inspectNotes: document.getElementById("inspect-notes"),
-  
-  inspectSpecBrand: document.getElementById("inspect-spec-brand"),
-  inspectSpecModel: document.getElementById("inspect-spec-model"),
-  inspectSpecRef: document.getElementById("inspect-spec-ref"),
-  inspectSpecDial: document.getElementById("inspect-spec-dial"),
-  inspectSpecLug: document.getElementById("inspect-spec-lug"),
-  inspectSpecMovement: document.getElementById("inspect-spec-movement"),
-  inspectSpecStrap: document.getElementById("inspect-spec-strap"),
-  inspectSpecStatus: document.getElementById("inspect-spec-status"),
-  inspectSpecWebsite: document.getElementById("inspect-spec-website"),
-  
-  btnInspectEdit: document.getElementById("btn-inspect-edit"),
-  btnInspectDelete: document.getElementById("btn-inspect-delete"),
-  
   // Indicators
-  syncStatusBar: document.getElementById("sync-status-bar"),
   syncStatusText: document.getElementById("sync-status-text"),
-  syncDot: document.getElementById("sync-dot"),
   footerSyncMsg: document.getElementById("footer-sync-msg"),
   toastContainer: document.getElementById("toast-container"),
 
@@ -324,7 +295,6 @@ window.addEventListener("DOMContentLoaded", () => {
   console.log("App starting up...");
   forgetOldCredentials();
 
-  applyViewMode(localStorage.getItem(VIEW_MODE_KEY) === "list" ? "list" : "grid");
   updateSyncUIStatus("syncing");
   updateAccountUI(null);
   setupEventListeners();
@@ -368,15 +338,6 @@ function readOldState() {
   }
 }
 
-function applyViewMode(mode) {
-  STATE.viewMode = mode;
-  DOM.watchesContainer.className = `watches-container ${mode}-view`;
-  DOM.viewGrid.classList.toggle("active", mode === "grid");
-  DOM.viewList.classList.toggle("active", mode === "list");
-  DOM.viewGrid.setAttribute("aria-pressed", mode === "grid");
-  DOM.viewList.setAttribute("aria-pressed", mode === "list");
-}
-
 // 5. Live Database (Firestore)
 const grailsRef = () => collection(db, "grails");
 const grailRef = id => doc(db, "grails", id);
@@ -411,7 +372,6 @@ function subscribe() {
     STATE.loadError = "";
     renderWatches();
     renderTrash();
-    refreshInspected();
   }, err => {
     updateSyncUIStatus("error");
     const isPrivate = err.code === "permission-denied" && !STATE.isOwner;
@@ -454,29 +414,18 @@ async function confirmSave(write, title, message) {
 }
 
 const SYNC_STATUS = {
-  online: { text: "Live", footer: "Synced Cloud Database", icon: "cloud-lightning", dot: "online", border: "hsla(142, 60%, 40%, 0.4)" },
-  saving: { text: "Saving...", footer: "Saving...", icon: "refresh-cw", dot: "syncing" },
-  syncing: { text: "Syncing...", footer: "Synchronizing...", icon: "refresh-cw", dot: "syncing" },
-  offline: { text: "Offline", footer: "Offline, showing the copy on this device", icon: "cloud-off", dot: "" },
-  error: { text: "Connection Error", footer: "Sync Connection Error", icon: "alert-triangle", dot: "offline", border: "hsla(350, 75%, 50%, 0.4)" }
+  online: { text: "Live", footer: "Up to date" },
+  saving: { text: "Saving...", footer: "Saving..." },
+  syncing: { text: "Syncing...", footer: "Checking for changes..." },
+  offline: { text: "Offline", footer: "Offline, showing the copy on this device" },
+  error: { text: "Connection error", footer: "Could not reach the database" }
 };
 
 function updateSyncUIStatus(status) {
-  const { text, footer, icon, dot, border } = SYNC_STATUS[status];
-  DOM.syncStatusBar.style.borderColor = border || "var(--border-color)";
+  const { text, footer } = SYNC_STATUS[status];
   DOM.syncStatusText.textContent = text;
+  DOM.syncStatusText.hidden = status === "online"; // only worth a mention when something is going on
   DOM.footerSyncMsg.textContent = footer;
-  DOM.syncDot.className = `sync-indicator-dot ${dot}`;
-  setIcon("sync-badge-icon", icon);
-}
-
-// Lucide replaces the <i> with an <svg>, so put a fresh <i> back before changing an icon.
-function setIcon(id, name) {
-  const icon = document.createElement("i");
-  icon.id = id;
-  icon.setAttribute("data-lucide", name);
-  document.getElementById(id).replaceWith(icon);
-  createIcons();
 }
 
 // 6. Account
@@ -517,22 +466,11 @@ function applyUser(user, owner) {
 function updateAccountUI(user) {
   const owner = STATE.isOwner;
   document.body.classList.toggle("is-admin", owner);
-  document.body.classList.toggle("is-exhibition", !owner);
-  document.getElementById("admin-status-text").textContent = owner ? "Owner Admin Mode" : "Exhibition Gallery";
-  setIcon("admin-status-icon", owner ? "shield-check" : "globe");
-
-  const badge = document.getElementById("settings-mode-badge");
-  badge.className = `settings-mode-pill ${owner ? "admin" : "exhibition"}`;
-  badge.innerHTML = owner
-    ? `<i data-lucide="shield-check"></i><span>Mode: <strong>Owner Admin Mode</strong> (Full Edit Access)</span>`
-    : `<i data-lucide="globe"></i><span>Mode: <strong>Exhibition Mode</strong> (Read-Only Gallery)</span>`;
-
   DOM.signInForm.hidden = !!user;
   DOM.signedInPanel.hidden = !user;
   DOM.notOwnerMessage.hidden = !user || owner;
   DOM.accountEmail.textContent = user?.email || "";
   DOM.accountUid.textContent = user?.uid || "";
-  createIcons();
 }
 
 function showSignInMessage(text) {
@@ -581,12 +519,12 @@ function handleWatchSearchInput(e) {
   if (autocompleteTimeout) clearTimeout(autocompleteTimeout);
   
   if (query.length < 2) {
-    DOM.autocompleteDropdown.style.display = "none";
-    DOM.searchSpinner.style.display = "none";
+    DOM.autocompleteDropdown.hidden = true;
+    DOM.searchSpinner.hidden = true;
     return;
   }
 
-  DOM.searchSpinner.style.display = "block";
+  DOM.searchSpinner.hidden = false;
   
   autocompleteTimeout = setTimeout(() => {
     performAutocompleteSearch(query);
@@ -655,7 +593,7 @@ async function performAutocompleteSearch(query) {
     }
   }
 
-  DOM.searchSpinner.style.display = "none";
+  DOM.searchSpinner.hidden = true;
   displayAutocompleteResults(matches);
 }
 
@@ -708,7 +646,7 @@ function parseWikiExtract(extract) {
 function displayAutocompleteResults(results) {
   if (results.length === 0) {
     DOM.autocompleteDropdown.innerHTML = `<div class="autocomplete-item"><div class="autocomplete-item-text"><span class="autocomplete-item-title">No matches found</span><span class="autocomplete-item-source">Manually enter your watch specs below</span></div></div>`;
-    DOM.autocompleteDropdown.style.display = "block";
+    DOM.autocompleteDropdown.hidden = false;
     return;
   }
 
@@ -720,10 +658,10 @@ function displayAutocompleteResults(results) {
     item.className = "autocomplete-item";
     
     let imageHtml = "";
-    if (res.data && res.data.image) {
+    if (imageUrl(res.data.image)) {
       imageHtml = `<img src="${escapeHtml(imageUrl(res.data.image))}" class="autocomplete-item-img" alt="">`;
     } else {
-      imageHtml = `<span class="autocomplete-item-img" style="display:flex;align-items:center;justify-content:center;background:var(--border-color)"><i data-lucide="search" style="width:16px;height:16px;color:var(--text-tertiary);"></i></span>`;
+      imageHtml = `<span class="autocomplete-item-img"></span>`;
     }
 
     item.innerHTML = `
@@ -739,11 +677,11 @@ function displayAutocompleteResults(results) {
   });
 
   createIcons();
-  DOM.autocompleteDropdown.style.display = "block";
+  DOM.autocompleteDropdown.hidden = false;
 }
 
 async function selectAutocompleteItem(res) {
-  DOM.autocompleteDropdown.style.display = "none";
+  DOM.autocompleteDropdown.hidden = true;
   DOM.watchSearchInput.value = res.title;
   DOM.watchBrand.focus(); // the chosen button is gone now
   
@@ -763,167 +701,94 @@ async function selectAutocompleteItem(res) {
   showToast("Watch Auto-Filled", `Specs loaded for ${w.brand || res.title}.`, "success");
 }
 
-// 9. Watch Card Rendering Engine
+// 9. The catalogue
+const WIDE = matchMedia("(min-width: 1000px)"); // must match style.css: the details panel sits beside the grid
+
+const MOVEMENTS = [["Hybrid", /hybrid/i], ["Quartz", /quartz/i], ["Automatic", /auto/i], ["Manual", /manual|hand/i]];
+const movementKind = watch => MOVEMENTS.find(([, pattern]) => pattern.test(watch.movement))?.[0] || "";
+
+const SORTS = {
+  "price-asc": (a, b) => price(a) - price(b),
+  "price-desc": (a, b) => price(b) - price(a),
+  "brand-asc": (a, b) => String(a.brand ?? "").localeCompare(String(b.brand ?? "")) || price(a) - price(b),
+  "date-added": (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
+};
+const price = watch => parseFloat(watch.price) || 0;
+
+// Keeps reference numbers such as GW-M5610U-1 on one line.
+const nameHtml = text => escapeHtml(text).replace(/(\w)-(?=\w)/g, "$1\u2011");
+// "42mm" and "42" both read "42 mm". Anything else stays as typed.
+const sizeText = text => /^\s*\d+(\.\d+)?\s*(mm)?\s*$/i.test(text) ? `${parseFloat(text)} mm` : text;
+
+const plateHtml = watch => `
+  <span class="plate" data-photo="${escapeHtml(imageUrl(watch.image))}">
+    ${watch.status === "acquired" ? '<span class="stamp">Acquired</span>' : ""}
+  </span>`;
+
 function renderWatches() {
-  if (!STATE.hasLoaded) return; // keep the loading placeholders
+  if (!STATE.hasLoaded) return; // keep the empty frames
   const query = DOM.searchFilter.value.toLowerCase().trim();
-  const sort = DOM.sortBy.value;
-  
-  // 1. Filter watches
-  let filtered = STATE.watches.filter(w => {
-    return [w.brand, w.model, w.ref, w.notes].some(text => String(text ?? "").toLowerCase().includes(query));
-  });
+  renderMovementFilter();
+  STATE.shown = STATE.watches
+    .filter(w => STATE.movement === "All" || movementKind(w) === STATE.movement)
+    .filter(w => [w.brand, w.model, w.ref, w.notes].some(text => String(text ?? "").toLowerCase().includes(query)))
+    .sort(SORTS[DOM.sortBy.value]);
 
-  // 2. Sort watches
-  filtered.sort((a, b) => {
-    if (sort === "price-asc") {
-      return (parseFloat(a.price) || 0) - (parseFloat(b.price) || 0);
-    } else if (sort === "price-desc") {
-      return (parseFloat(b.price) || 0) - (parseFloat(a.price) || 0);
-    } else if (sort === "brand-asc") {
-      return String(a.brand ?? "").localeCompare(String(b.brand ?? ""));
-    } else if (sort === "date-added") {
-      return (b.createdAt || 0) - (a.createdAt || 0);
-    }
-    return 0;
-  });
+  const count = STATE.shown.length;
+  const total = STATE.shown.reduce((sum, w) => sum + price(w), 0);
+  DOM.summary.textContent = `${count} ${count === 1 ? "watch" : "watches"}, $${formatCurrency(total)} in all`;
 
-  // 3. Clear container
-  const focused = cardButton(document.activeElement);
-  DOM.watchesContainer.innerHTML = "";
-  
-  if (filtered.length === 0) {
-    showEmptyState(query);
-    DOM.emptyState.style.display = "flex";
-    DOM.watchesContainer.style.display = "none";
-    updateStatsBar();
-    return;
-  }
-  
-  DOM.emptyState.style.display = "none";
-  DOM.watchesContainer.style.display = STATE.viewMode === "grid" ? "grid" : "block";
-
-  // 4. Render cards
-  filtered.forEach(watch => {
-    const card = document.createElement("div");
-    card.className = "watch-card";
-    card.setAttribute("data-id", watch.id);
-    
-    const statusPill = watch.status === "acquired" 
-      ? `<span class="card-status-pill status-acquired">Acquired</span>` 
-      : "";
-
-    card.innerHTML = `
-      <div class="card-img-wrapper">
-        ${statusPill}
-        <img src="${escapeHtml(imageUrl(watch.image))}" alt="${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}" loading="lazy">
-      </div>
-      
-      <div class="card-content">
-        <div class="card-header-info">
-          <span class="card-brand">${escapeHtml(watch.brand)}</span>
-          <h3 class="card-model"><button type="button" class="card-open">${escapeHtml(watch.model)}</button></h3>
-          <span class="card-ref">${watch.ref ? "Ref. " + escapeHtml(watch.ref) : "&nbsp;"}</span>
-        </div>
-        
-        <div class="card-specs-mini">
-          <div class="spec-mini-item">
-            <span class="spec-mini-label">Dial</span>
-            <span class="spec-mini-val">${watch.dial ? escapeHtml(watch.dial) : "-"}</span>
-          </div>
-          <div class="spec-mini-item">
-            <span class="spec-mini-label">Lug-to-Lug</span>
-            <span class="spec-mini-val">${watch.lug ? escapeHtml(watch.lug) : "-"}</span>
-          </div>
-          <div class="spec-mini-item">
-            <span class="spec-mini-label">Movement</span>
-            <span class="spec-mini-val">${watch.movement ? escapeHtml(watch.movement) : "-"}</span>
-          </div>
-          <div class="spec-mini-item">
-            <span class="spec-mini-label">Strap</span>
-            <span class="spec-mini-val">${watch.strap ? escapeHtml(watch.strap) : "-"}</span>
-          </div>
-        </div>
-        
-        <div class="card-journal">
-          <div class="card-journal-header">
-            <i data-lucide="book-open"></i>
-            <span>Daydream Journal</span>
-          </div>
-          <p class="card-journal-text">${String(watch.notes ?? "").trim() ? escapeHtml(watch.notes) : '<span class="card-journal-empty">No journal notes added yet.</span>'}</p>
-        </div>
-        
-        <div class="card-footer">
-          <span class="card-price">$${formatCurrency(watch.price)}</span>
-          <div class="card-actions admin-only">
-            <button class="btn-icon btn-card-edit" title="Edit Specs" aria-label="Edit ${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}">
-              <i data-lucide="edit-2" style="width:14px;height:14px;"></i>
-            </button>
-            <button class="btn-icon delete btn-card-delete" title="Remove" aria-label="Remove ${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}">
-              <i data-lucide="trash-2" style="width:14px;height:14px;"></i>
-            </button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    // A click anywhere on the card opens it. Keyboards use the name, which is a button.
-    card.addEventListener("click", (e) => {
-      if (!e.target.closest(".card-actions")) {
-        inspectWatch(watch.id);
-      }
-    });
-
-    // Sub-buttons inside card (guarded for admin mode)
-    const editBtn = card.querySelector(".btn-card-edit");
-    if (editBtn) {
-      editBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openWatchModal(watch.id);
-      });
-    }
-
-    const deleteBtn = card.querySelector(".btn-card-delete");
-    if (deleteBtn) {
-      deleteBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        deleteWatch(watch.id);
-      });
-    }
-
-    DOM.watchesContainer.appendChild(card);
-  });
-
-  // Init newly added Lucide icons
-  createIcons();
-  focusCardButton(focused);
-  
-  // Refresh header stats counters
-  updateStatsBar();
+  const focused = focusKey();
+  DOM.watchesContainer.innerHTML = STATE.shown.map(w => `
+    <button type="button" class="item" data-id="${escapeHtml(w.id)}">
+      ${plateHtml(w)}
+      <span class="item-brand">${escapeHtml(w.brand)}</span>
+      <span class="item-model">${nameHtml(w.model)}</span>
+      <span class="item-price">$${formatCurrency(w.price)}</span>
+    </button>`).join("");
+  DOM.watchesContainer.hidden = count === 0;
+  DOM.emptyState.hidden = count > 0;
+  if (count === 0) showEmptyState();
+  showPhotos(DOM.watchesContainer);
+  renderSide();
+  restoreFocus(focused);
 }
 
-// Cards are rebuilt on every change, so remember a focused button by its watch, not by its element.
-function cardButton(element) {
-  const card = element?.closest?.(".watch-card[data-id]");
-  const type = [".card-open", ".btn-card-edit", ".btn-card-delete"].find(selector => element?.matches?.(selector));
-  return card && type ? { id: card.dataset.id, type } : null;
+function renderMovementFilter() {
+  const counts = new Map([["All", STATE.watches.length]]);
+  ["Automatic", "Manual", "Quartz", "Hybrid"].forEach(kind => {
+    const count = STATE.watches.filter(w => movementKind(w) === kind).length;
+    if (count) counts.set(kind, count);
+  });
+  if (!counts.has(STATE.movement)) STATE.movement = "All";
+  const focused = focusKey();
+  DOM.movementFilter.innerHTML = [...counts].map(([kind, count]) =>
+    `<button type="button" id="movement-${kind}" data-kind="${kind}" aria-pressed="${kind === STATE.movement}">${kind} ${count}</button>`).join("");
+  restoreFocus(focused);
 }
 
-function focusCardButton(target) {
-  if (target) DOM.watchesContainer.querySelector(`.watch-card[data-id="${CSS.escape(target.id)}"] ${target.type}`)?.focus();
+// The catalogue and the details are rebuilt on every change, so focus is remembered as a selector.
+function focusKey(element = document.activeElement) {
+  const item = element?.closest?.(".item");
+  if (item) return `.item[data-id="${CSS.escape(item.dataset.id)}"]`;
+  return element?.id ? `#${CSS.escape(element.id)}` : null;
 }
 
-function showEmptyState(query) {
-  let title = "Start Your Horological Journey";
-  let message = "Your wishlist is currently empty. Add watches you dream of owning one day and admire them here.";
+function restoreFocus(key) {
+  if (key && focusKey() !== key) document.querySelector(key)?.focus({ preventScroll: true });
+}
+
+function showEmptyState() {
+  let title = "The catalogue is empty";
+  let message = "Add the watches you dream of owning one day.";
   if (STATE.loadError) {
-    title = "Collection Unavailable";
+    title = "Collection unavailable";
     message = STATE.loadError;
-  } else if (query && STATE.watches.length > 0) {
-    title = "No Matches";
-    message = "No watch matches your search.";
+  } else if (STATE.watches.length > 0) {
+    title = "No matches";
+    message = "Nothing in the catalogue matches that.";
   } else if (!STATE.isOwner) {
-    title = "Gallery Opening Soon";
+    title = "Opening soon";
     message = "There are no watches on display yet.";
   }
   DOM.emptyTitle.textContent = title;
@@ -931,21 +796,109 @@ function showEmptyState(query) {
   DOM.emptyActions.hidden = !!STATE.loadError || STATE.watches.length > 0;
 }
 
-function updateStatsBar() {
-  // 1. Total Price
-  const totalVal = STATE.watches.reduce((sum, w) => sum + (parseFloat(w.price) || 0), 0);
-  DOM.statTotalValue.textContent = `$${formatCurrency(totalVal)}`;
+// The details panel. On a computer it always shows a watch; on a phone it opens over the catalogue.
+const isSideOpen = () => DOM.side.classList.contains("open");
 
-  // 2. Count
-  const wishCount = STATE.watches.filter(w => w.status === "wished").length;
-  DOM.statCount.textContent = `${wishCount} Wishlisted`;
+function renderSide() {
+  if (WIDE.matches) {
+    if (!STATE.shown.some(w => w.id === STATE.openId)) STATE.openId = STATE.shown[0]?.id ?? null;
+  } else if (!isSideOpen()) {
+    return;
+  }
+  const watch = findWatch(STATE.openId);
+  if (!watch) {
+    closeSide();
+    DOM.side.innerHTML = "";
+    return;
+  }
+  DOM.watchesContainer.querySelectorAll(".item").forEach(item => {
+    if (item.dataset.id === watch.id) item.setAttribute("aria-current", "true");
+    else item.removeAttribute("aria-current");
+  });
 
+  const at = STATE.shown.indexOf(watch);
+  const acquired = watch.status === "acquired";
+  const website = webUrl(watch.website);
+  const specs = [
+    ["Reference", watch.ref], ["Case", sizeText(watch.dial)], ["Lug to lug", sizeText(watch.lug)],
+    ["Movement", watch.movement], ["Strap", watch.strap]
+  ].filter(([, value]) => value);
+  const arrow = (id, label, path, disabled) => `
+    <button type="button" id="${id}" class="btn-round" aria-label="${label}" ${disabled ? "disabled" : ""}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>
+    </button>`;
+
+  const focused = focusKey();
+  DOM.side.innerHTML = `
+    <div class="side-bar">
+      <span>${at < 0 ? "" : `${at + 1} of ${STATE.shown.length}`}</span>
+      ${arrow("btn-side-previous", "Previous watch", "M15 5l-7 7 7 7", at < 1)}
+      ${arrow("btn-side-next", "Next watch", "M9 5l7 7-7 7", at < 0 || at === STATE.shown.length - 1)}
+      ${arrow("btn-side-close", "Close", "M6 6l12 12M18 6L6 18")}
+    </div>
+    ${plateHtml(watch)}
+    <p class="item-brand" id="side-brand">${escapeHtml(watch.brand)}</p>
+    <h2 id="side-model">${nameHtml(watch.model)}</h2>
+    <p class="side-price">$${formatCurrency(watch.price)}</p>
+    <dl>${specs.map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
+    ${String(watch.notes ?? "").trim() ? `<blockquote id="side-notes">${escapeHtml(watch.notes)}</blockquote>` : ""}
+    <div class="button-row">
+      <button type="button" id="btn-side-acquired" class="btn ${acquired ? "btn-outline" : "btn-primary"} admin-only">${acquired ? "Back to the wishlist" : "Mark as acquired"}</button>
+      <button type="button" id="btn-side-edit" class="btn btn-outline admin-only">Edit</button>
+      <button type="button" id="btn-side-delete" class="btn btn-danger-outline admin-only">Delete</button>
+      ${website ? `<a id="side-website" href="${escapeHtml(website)}" target="_blank" rel="noopener noreferrer">${escapeHtml(new URL(website).hostname.replace("www.", ""))}</a>` : ""}
+    </div>`;
+  showPhotos(DOM.side);
+  restoreFocus(focused);
+}
+
+function openSide(id) {
+  STATE.openId = id;
+  if (!WIDE.matches && !isSideOpen()) {
+    DOM.side.classList.add("open");
+    DOM.side.setAttribute("role", "dialog");
+    DOM.side.setAttribute("aria-modal", "true");
+    updateInert();
+    DOM.side.focus();
+  }
+  renderSide();
+  DOM.side.scrollTop = 0;
+}
+
+function closeSide() {
+  if (!isSideOpen()) return;
+  DOM.side.classList.remove("open");
+  DOM.side.removeAttribute("role");
+  DOM.side.removeAttribute("aria-modal");
+  updateInert();
+  if (STATE.openId) DOM.watchesContainer.querySelector(`.item[data-id="${CSS.escape(STATE.openId)}"]`)?.focus();
+}
+
+function stepSide(step) {
+  const next = STATE.shown[STATE.shown.findIndex(w => w.id === STATE.openId) + step];
+  if (!next) return;
+  openSide(next.id);
+  const [same, other] = step > 0 ? ["btn-side-next", "btn-side-previous"] : ["btn-side-previous", "btn-side-next"];
+  const button = document.getElementById(same);
+  (button.disabled ? document.getElementById(other) : button).focus();
+}
+
+function handleSideClick(e) {
+  const actions = {
+    "btn-side-previous": () => stepSide(-1),
+    "btn-side-next": () => stepSide(1),
+    "btn-side-close": closeSide,
+    "btn-side-acquired": () => toggleAcquired(STATE.openId),
+    "btn-side-edit": () => openWatchModal(STATE.openId),
+    "btn-side-delete": () => deleteWatch(STATE.openId)
+  };
+  actions[e.target.closest("button")?.id]?.();
 }
 
 // 10. CRUD Operations
 function openWatchModal(watchId = null) {
   if (!STATE.isOwner) {
-    showToast("Exhibition Mode", "Editing is disabled in Exhibition Mode. Sign in to manage the collection.", "warning");
+    showToast("Sign In First", "Sign in to edit the collection.", "warning");
     openSettingsModal();
     return;
   }
@@ -954,7 +907,7 @@ function openWatchModal(watchId = null) {
   DOM.watchId.value = "";
   editOriginal = null;
   DOM.watchSearchInput.value = "";
-  DOM.autocompleteDropdown.style.display = "none";
+  DOM.autocompleteDropdown.hidden = true;
   
   if (watchId) {
     // Edit Mode
@@ -964,7 +917,7 @@ function openWatchModal(watchId = null) {
       return;
     }
     
-    DOM.modalWatchTitle.textContent = "Edit Watch Specifications";
+    DOM.modalWatchTitle.textContent = "Edit watch";
     DOM.watchId.value = watch.id;
     editOriginal = watch;
     DOM.watchBrand.value = watch.brand || "";
@@ -983,7 +936,7 @@ function openWatchModal(watchId = null) {
     updateImagePreview(watch.image);
   } else {
     // Create Mode
-    DOM.modalWatchTitle.textContent = "Add Dream Watch";
+    DOM.modalWatchTitle.textContent = "Add a watch";
     updateImagePreview("");
   }
   
@@ -993,7 +946,7 @@ function openWatchModal(watchId = null) {
 function handleSaveWatch(e) {
   e.preventDefault();
   if (!STATE.isOwner) {
-    showToast("Exhibition Mode", "Saving changes is disabled in Exhibition Mode.", "error");
+    showToast("Sign In First", "Saving changes is for the owner only.", "error");
     return;
   }
   
@@ -1031,9 +984,17 @@ function handleSaveWatch(e) {
   }
 }
 
+function toggleAcquired(watchId) {
+  const watch = findWatch(watchId);
+  if (!watch || !STATE.isOwner) return;
+  const acquired = watch.status !== "acquired";
+  confirmSave(updateDoc(grailRef(watchId), { status: acquired ? "acquired" : "wished" }),
+    acquired ? "Acquired" : "Back on the Wishlist", `${watch.brand} ${watch.model}`);
+}
+
 function deleteWatch(watchId) {
   if (!STATE.isOwner) {
-    showToast("Exhibition Mode", "Deleting watches is disabled in Exhibition Mode.", "error");
+    showToast("Sign In First", "Deleting watches is for the owner only.", "error");
     return;
   }
   const watch = findWatch(watchId);
@@ -1064,69 +1025,6 @@ function renderTrash() {
     </li>`).join("") || `<li class="form-tip">Nothing here.</li>`;
 }
 
-// Keeps the open details window in step with changes from other devices.
-function refreshInspected() {
-  if (!DOM.modalInspect.classList.contains("active")) return;
-  if (findWatch(inspectedId)) inspectWatch(inspectedId);
-  else closeModal(DOM.modalInspect);
-}
-
-function inspectWatch(watchId) {
-  const watch = findWatch(watchId);
-  if (!watch) {
-    console.warn("inspectWatch: Watch not found with ID", watchId);
-    return;
-  }
-
-  inspectedId = watchId;
-  DOM.inspectBrand.textContent = watch.brand;
-  DOM.inspectModel.textContent = watch.model;
-  DOM.inspectRef.textContent = watch.ref ? `Ref. ${watch.ref}` : "No Reference Number";
-  
-  DOM.inspectImage.src = imageUrl(watch.image);
-  DOM.inspectPrice.textContent = `$${formatCurrency(watch.price)}`;
-  
-  // Table specs
-  DOM.inspectSpecBrand.textContent = watch.brand || "-";
-  DOM.inspectSpecModel.textContent = watch.model || "-";
-  DOM.inspectSpecRef.textContent = watch.ref || "-";
-  DOM.inspectSpecDial.textContent = watch.dial || "-";
-  DOM.inspectSpecLug.textContent = watch.lug || "-";
-  DOM.inspectSpecMovement.textContent = watch.movement || "-";
-  DOM.inspectSpecStrap.textContent = watch.strap || "-";
-  DOM.inspectSpecStatus.textContent = watch.status === "acquired" ? "Acquired 🎉" : "Wishlist";
-  
-  const website = webUrl(watch.website);
-  if (website) {
-    const link = document.createElement("a");
-    link.href = website;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.className = "inspect-website-link";
-    link.textContent = new URL(website).hostname.replace("www.", "");
-    link.insertAdjacentHTML("beforeend", ` <i data-lucide="external-link" style="width:12px;height:12px;"></i>`);
-    DOM.inspectSpecWebsite.replaceChildren(link);
-  } else {
-    DOM.inspectSpecWebsite.textContent = "-";
-  }
-
-  DOM.inspectNotes.textContent = watch.notes || "No journal entries written for this dream watch yet.";
-  
-  // Initialize lucide icons in the inspect panel
-  createIcons();
-
-  // Bind actions to buttons
-  DOM.btnInspectEdit.onclick = () => {
-    closeModal(DOM.modalInspect);
-    openWatchModal(watch.id);
-  };
-  DOM.btnInspectDelete.onclick = () => {
-    deleteWatch(watch.id);
-  };
-
-  openModal(DOM.modalInspect);
-}
-
 function loadDemoCollection() {
   if (!confirm("This will add 9 iconic timepieces to your wishlist. Proceed?")) return;
   importWatches(CURATED_CATALOG);
@@ -1139,16 +1037,14 @@ function setupEventListeners() {
   DOM.btnEmptyAdd.onclick = () => openWatchModal();
   DOM.btnLoadDemo.onclick = loadDemoCollection;
   DOM.btnSettings.onclick = openSettingsModal;
-  document.getElementById("btn-admin-login").onclick = openSettingsModal;
   
   // Close Modals
   DOM.btnCancelWatch.onclick = () => closeModal(DOM.modalWatch);
   DOM.btnCloseWatchModal.onclick = () => closeModal(DOM.modalWatch);
   DOM.btnCloseSettingsModal.onclick = () => closeModal(DOM.modalSettings);
-  DOM.btnCloseInspect.onclick = () => closeModal(DOM.modalInspect);
   
   // Backdrop click closes
-  [DOM.modalWatch, DOM.modalSettings, DOM.modalInspect].forEach(modal => {
+  [DOM.modalWatch, DOM.modalSettings].forEach(modal => {
     modal.addEventListener("click", (e) => {
       if (e.target === modal) closeModal(modal);
     });
@@ -1168,13 +1064,9 @@ function setupEventListeners() {
     updateImagePreview(e.target.value.trim());
   });
 
-  // Photos that fail to load get a placeholder. "error" does not bubble, hence the capture.
-  document.addEventListener("error", (e) => {
-    const img = e.target;
-    if (img.tagName !== "IMG" || img === DOM.imagePreview || !img.src || img.src === NO_IMAGE) return;
-    const { src } = img;
-    window.caches?.open("grail-photos").then(cache => cache.delete(src)).catch(() => {}); // retry it next time
-    img.src = NO_IMAGE;
+  // Suggestions whose picture fails to load show an empty square. "error" does not bubble, hence the capture.
+  DOM.autocompleteDropdown.addEventListener("error", (e) => {
+    e.target.style.visibility = "hidden";
   }, true);
 
   // Account
@@ -1197,15 +1089,12 @@ function setupEventListeners() {
   DOM.btnToggleDebug.onclick = () => {
     const viewer = document.getElementById("debug-log-viewer");
     if (viewer) {
-      const isHidden = viewer.style.display === "none";
-      viewer.style.display = isHidden ? "block" : "none";
-      if (isHidden) {
+      viewer.hidden = !viewer.hidden;
+      if (!viewer.hidden) {
         viewer.textContent = DEBUG_LOGS.join('\n') || "No logs captured yet.";
-        setTimeout(() => { viewer.scrollTop = viewer.scrollHeight; }, 10);
+        viewer.scrollTop = viewer.scrollHeight;
       }
-      DOM.btnToggleDebug.innerHTML = isHidden 
-        ? `<i data-lucide="terminal"></i> Hide Debug Logs`
-        : `<i data-lucide="terminal"></i> Show Debug Logs`;
+      DOM.btnToggleDebug.innerHTML = `<i data-lucide="terminal"></i> ${viewer.hidden ? "Show" : "Hide"} debug logs`;
       createIcons();
     }
   };
@@ -1214,12 +1103,22 @@ function setupEventListeners() {
   DOM.searchFilter.addEventListener("input", renderWatches);
   DOM.sortBy.onchange = renderWatches;
   
-  [[DOM.viewGrid, "grid"], [DOM.viewList, "list"]].forEach(([button, mode]) => {
-    button.onclick = () => {
-      applyViewMode(mode);
-      localStorage.setItem(VIEW_MODE_KEY, mode);
-      renderWatches();
-    };
+  DOM.movementFilter.onclick = (e) => {
+    const kind = e.target.closest("button")?.dataset.kind;
+    if (!kind) return;
+    STATE.movement = kind;
+    renderWatches();
+  };
+
+  // Catalogue and details
+  DOM.watchesContainer.onclick = (e) => {
+    const item = e.target.closest(".item[data-id]");
+    if (item) openSide(item.dataset.id);
+  };
+  DOM.side.onclick = handleSideClick;
+  WIDE.addEventListener("change", () => {
+    closeSide();
+    renderWatches();
   });
 
   // Sent by sw.js once a new version is on this device
@@ -1241,45 +1140,48 @@ function openSettingsModal() {
 
 let modalOpener = null; // where focus returns once the window closes
 
+// Keeps Tab and screen readers inside whatever is on top.
+function updateInert() {
+  const hasModal = !!document.querySelector(".modal-backdrop.active");
+  DOM.side.inert = hasModal;
+  DOM.appLayout.inert = hasModal || isSideOpen();
+}
+
 function openModal(modalElement, focusTarget = modalElement.querySelector(".modal-container")) {
-  if (modalElement.classList.contains("active")) return; // only its contents were refreshed
-  modalOpener = { element: document.activeElement, card: cardButton(document.activeElement) };
+  if (modalElement.classList.contains("active")) return;
+  modalOpener = focusKey();
   modalElement.classList.add("active");
-  DOM.appLayout.inert = true; // keeps Tab and screen readers inside the window
+  updateInert();
   focusTarget.focus();
 }
 
 function closeModal(modalElement) {
   if (!modalElement.classList.contains("active")) return;
   modalElement.classList.remove("active");
-  DOM.appLayout.inert = false;
-  if (modalOpener?.element?.isConnected) modalOpener.element.focus();
-  else focusCardButton(modalOpener?.card);
+  updateInert();
+  restoreFocus(modalOpener);
   modalOpener = null;
 }
 
 function handleEscape(e) {
   if (e.key !== "Escape") return;
-  if (DOM.autocompleteDropdown.style.display === "block") {
-    DOM.autocompleteDropdown.style.display = "none";
+  if (!DOM.autocompleteDropdown.hidden) {
+    DOM.autocompleteDropdown.hidden = true;
     DOM.watchSearchInput.focus();
     return;
   }
   const open = document.querySelector(".modal-backdrop.active");
   if (open) closeModal(open);
+  else closeSide();
 }
 
 // 12. Helper Utilities
-function updateImagePreview(url) {
-  if (imageUrl(url) !== NO_IMAGE) {
-    DOM.imagePreview.src = imageUrl(url);
-    DOM.imagePreview.style.display = "block";
-    DOM.imagePreviewContainer.querySelector(".no-preview-placeholder").style.display = "none";
-  } else {
-    DOM.imagePreview.removeAttribute("src");
-    DOM.imagePreview.style.display = "none";
-    DOM.imagePreviewContainer.querySelector(".no-preview-placeholder").style.display = "flex";
-  }
+function updateImagePreview(value) {
+  const url = imageUrl(value);
+  if (url) DOM.imagePreview.src = url;
+  else DOM.imagePreview.removeAttribute("src");
+  DOM.imagePreview.hidden = !url;
+  DOM.imagePreviewContainer.querySelector(".no-preview-placeholder").hidden = !!url;
 }
 
 function formatCurrency(num) {
@@ -1306,7 +1208,7 @@ function webUrl(value) {
 }
 
 function imageUrl(value) {
-  return webUrl(value) || (/^data:image\//i.test(value) ? value : NO_IMAGE);
+  return webUrl(value) || (/^data:image\//i.test(value) ? value : "");
 }
 
 // 13. Backup Export & Imports
@@ -1349,7 +1251,7 @@ function importId(raw) {
 
 // Adds watches that are not in the database yet. Never changes or removes existing ones.
 async function importWatches(list) {
-  if (!STATE.isOwner) return showToast("Exhibition Mode", "Sign in to import watches.", "error");
+  if (!STATE.isOwner) return showToast("Sign In First", "Sign in to import watches.", "error");
   if (!STATE.fromServer) return showToast("Not Connected", "Importing needs a connection to the database. Try again in a moment.", "error");
 
   const known = new Set([...STATE.watches, ...STATE.deleted].map(w => w.id));
@@ -1441,7 +1343,6 @@ function showToast(title, message, type = "info") {
       <span class="toast-title">${escapeHtml(title)}</span>
       <span class="toast-message">${escapeHtml(message)}</span>
     </div>
-    ${type !== "loading" ? '<div class="toast-progress"></div>' : ""}
   `;
 
   DOM.toastContainer.appendChild(toast);
