@@ -1,0 +1,49 @@
+rules_version = '2';
+
+// One Firebase project serves two apps: Watch Collection and Grail Tracker.
+// Publishing rules replaces everything, so this file must always cover BOTH apps.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Replace with your user ID from Firebase console > Authentication > Users.
+    function isOwner() {
+      return request.auth != null && request.auth.uid == 'YOUR_USER_ID';
+    }
+
+    // ---------- Grail Tracker ----------
+
+    match /grails/{grailId} {
+      // Anyone can view watches that are not deleted.
+      // To make the wishlist private, change this line to: allow read: if isOwner();
+      allow read: if isOwner() || resource.data._deletedAt == null;
+      allow write: if isOwner();
+    }
+
+    // ---------- Watch Collection (unchanged) ----------
+
+    match /watches/{watchId} {
+      // Anyone can view watches that are not deleted.
+      // To make the collection private, change this line to: allow read: if isOwner();
+      allow read: if isOwner() || resource.data._deletedAt == null;
+      allow write: if isOwner();
+    }
+
+    // What each watch cost, or that it was a gift. Only the owner can see or change this.
+    match /watchCosts/{watchId} {
+      allow read, write: if isOwner();
+    }
+
+    // Uploaded photos. Visitors can open one only through a watch that shows it; they cannot list them.
+    // If you make the collection private, change "if true" to "if isOwner()" here too.
+    match /photos/{photoId} {
+      allow get: if true;
+      allow list, write: if isOwner();
+    }
+
+    // ---------- Both apps ----------
+
+    // Never holds data. The apps read it to find out whether the signed-in user is the owner.
+    match /private/access {
+      allow get: if isOwner();
+    }
+  }
+}
