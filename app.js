@@ -60,7 +60,7 @@ window.onunhandledrejection = function(event) {
 const CURATED_CATALOG = [
   {
     brand: "Rolex",
-    model: "Submariner Date",
+    model: "Submariner",
     ref: "124060",
     price: 9100,
     dial: "41mm",
@@ -69,7 +69,6 @@ const CURATED_CATALOG = [
     strap: "Oyster Steel Bracelet",
     image: "https://images.unsplash.com/photo-1622434641406-a158123450f9?w=800&auto=format&fit=crop&q=80",
     notes: "The quintessential luxury dive watch. Created in 1953, it sets the standard for all divers. Timeless design, perfect dimensions, and unmatched versatility.",
-    priority: 5,
     status: "wished"
   },
   {
@@ -83,7 +82,6 @@ const CURATED_CATALOG = [
     strap: "Nixon-style Steel Bracelet",
     image: "https://images.unsplash.com/photo-1547996160-81dfa63595aa?w=800&auto=format&fit=crop&q=80",
     notes: "The legendary Moonwatch. Manual wind, Hesalite/Sapphire glass, and historical pedigree. It represents human adventure and precision engineering.",
-    priority: 4,
     status: "wished"
   },
   {
@@ -97,7 +95,6 @@ const CURATED_CATALOG = [
     strap: "Integrated Steel Bracelet",
     image: "https://images.unsplash.com/photo-1629581678313-36cf745a9af9?w=800&auto=format&fit=crop&q=80",
     notes: "Outstanding modern re-issue of a 1978 design. The integrated bracelet catch the light beautifully, and the waffle dial punches way above its price point.",
-    priority: 2,
     status: "wished"
   },
   {
@@ -111,7 +108,6 @@ const CURATED_CATALOG = [
     strap: "Brown Grained Leather Strap",
     image: "https://images.unsplash.com/photo-1614162692292-7ac56d7f7f1e?w=800&auto=format&fit=crop&q=80",
     notes: "A beautiful adventure watch with an inner rotating compass ring, forest green dial, and gold hands. Rich character and excellent water resistance.",
-    priority: 3,
     status: "wished"
   },
   {
@@ -125,7 +121,6 @@ const CURATED_CATALOG = [
     strap: "Rivet Steel Bracelet",
     image: "https://images.unsplash.com/photo-1524805444758-089113d48a6d?w=800&auto=format&fit=crop&q=80",
     notes: "A tribute to the brand's first divers' watches. Its proportions are a dream for smaller wrists. The gilt accents and matte dial give it a gorgeous vintage feel.",
-    priority: 4,
     status: "wished"
   },
   {
@@ -139,7 +134,6 @@ const CURATED_CATALOG = [
     strap: "Black Resin Strap",
     image: "https://images.unsplash.com/photo-1608962247090-7e824901e14f?w=800&auto=format&fit=crop&q=80",
     notes: "Indestructible structure meets luxury-styled octagonal bezel. Incredibly slim, lightweight, and perfect for hiking, chores, or sport activities.",
-    priority: 1,
     status: "acquired"
   },
   {
@@ -153,7 +147,6 @@ const CURATED_CATALOG = [
     strap: "Black Grained Calfskin Strap",
     image: "https://images.unsplash.com/photo-1542496658-e33a6d0d50f6?w=800&auto=format&fit=crop&q=80",
     notes: "The epitome of dress elegance since 1917. Worn by royalty and artists alike. A rectangular masterpiece that fits perfectly under any formal cuff.",
-    priority: 3,
     status: "wished"
   },
   {
@@ -167,7 +160,6 @@ const CURATED_CATALOG = [
     strap: "Integrated Steel Bracelet",
     image: "https://images.unsplash.com/photo-1546868871-7041f2a55e12?w=800&auto=format&fit=crop&q=80",
     notes: "Gérald Genta's 1972 chef-d'œuvre. The octagonal bezel with exposed hexagonal screws and Tapisserie dial defined the luxury sports watch category.",
-    priority: 5,
     status: "wished"
   },
   {
@@ -181,7 +173,6 @@ const CURATED_CATALOG = [
     strap: "Green Canvas NATO Strap",
     image: "https://images.unsplash.com/photo-1619134778706-7015533a6150?w=800&auto=format&fit=crop&q=80",
     notes: "Classic military design that dates back to the mid-20th century. Rugged sandblasted steel case, clean numerals, and a robust 80-hour power reserve.",
-    priority: 2,
     status: "wished"
   }
 ];
@@ -218,6 +209,7 @@ let editOriginal = null; // the watch as it was when the edit form opened
 
 // 3. UI Selectors
 const DOM = {
+  appLayout: document.querySelector(".app-layout"),
   watchesContainer: document.getElementById("watches-container"),
   emptyState: document.getElementById("empty-state"),
   
@@ -332,7 +324,6 @@ window.addEventListener("DOMContentLoaded", () => {
   console.log("App starting up...");
   forgetOldCredentials();
 
-  document.documentElement.setAttribute("data-theme", "dark");
   applyViewMode(localStorage.getItem(VIEW_MODE_KEY) === "list" ? "list" : "grid");
   updateSyncUIStatus("syncing");
   updateAccountUI(null);
@@ -382,6 +373,8 @@ function applyViewMode(mode) {
   DOM.watchesContainer.className = `watches-container ${mode}-view`;
   DOM.viewGrid.classList.toggle("active", mode === "grid");
   DOM.viewList.classList.toggle("active", mode === "list");
+  DOM.viewGrid.setAttribute("aria-pressed", mode === "grid");
+  DOM.viewList.setAttribute("aria-pressed", mode === "list");
 }
 
 // 5. Live Database (Firestore)
@@ -689,42 +682,6 @@ function guessModelFromTitle(title, brand) {
   return model;
 }
 
-function extractPriceFromItem(item) {
-  const pagemap = item.pagemap || {};
-  if (pagemap.offer && pagemap.offer[0] && pagemap.offer[0].price) {
-    const priceStr = pagemap.offer[0].price.replace(/[^0-9.]/g, "");
-    const parsed = parseFloat(priceStr);
-    if (!isNaN(parsed) && parsed > 0) return Math.round(parsed);
-  }
-  if (pagemap.product && pagemap.product[0] && pagemap.product[0].price) {
-    const priceStr = pagemap.product[0].price.replace(/[^0-9.]/g, "");
-    const parsed = parseFloat(priceStr);
-    if (!isNaN(parsed) && parsed > 0) return Math.round(parsed);
-  }
-  const snippet = item.snippet || "";
-  const priceRegex = /\$\s*([0-9,]+(?:\.[0-9]{2})?)\b/;
-  const match = snippet.match(priceRegex);
-  if (match) {
-    const parsed = parseFloat(match[1].replace(/,/g, ""));
-    if (!isNaN(parsed)) return Math.round(parsed);
-  }
-  return "";
-}
-
-function extractImageFromItem(item) {
-  const pagemap = item.pagemap || {};
-  if (pagemap.metatags && pagemap.metatags[0] && pagemap.metatags[0]["og:image"]) {
-    return pagemap.metatags[0]["og:image"];
-  }
-  if (pagemap.cse_image && pagemap.cse_image[0] && pagemap.cse_image[0].src) {
-    return pagemap.cse_image[0].src;
-  }
-  if (pagemap.metatags && pagemap.metatags[0] && pagemap.metatags[0]["twitter:image"]) {
-    return pagemap.metatags[0]["twitter:image"];
-  }
-  return "";
-}
-
 function parseWikiExtract(extract) {
   const data = { dial: "", lug: "", movement: "", strap: "" };
   if (!extract) return data;
@@ -758,22 +715,23 @@ function displayAutocompleteResults(results) {
   DOM.autocompleteDropdown.innerHTML = "";
   
   results.forEach(res => {
-    const item = document.createElement("div");
+    const item = document.createElement("button");
+    item.type = "button";
     item.className = "autocomplete-item";
     
     let imageHtml = "";
     if (res.data && res.data.image) {
       imageHtml = `<img src="${escapeHtml(imageUrl(res.data.image))}" class="autocomplete-item-img" alt="">`;
     } else {
-      imageHtml = `<div class="autocomplete-item-img" style="display:flex;align-items:center;justify-content:center;background:var(--border-color)"><i data-lucide="search" style="width:16px;height:16px;color:var(--text-tertiary);"></i></div>`;
+      imageHtml = `<span class="autocomplete-item-img" style="display:flex;align-items:center;justify-content:center;background:var(--border-color)"><i data-lucide="search" style="width:16px;height:16px;color:var(--text-tertiary);"></i></span>`;
     }
 
     item.innerHTML = `
       ${imageHtml}
-      <div class="autocomplete-item-text">
+      <span class="autocomplete-item-text">
         <span class="autocomplete-item-title">${escapeHtml(res.title)}</span>
         <span class="autocomplete-item-source">${escapeHtml(res.subtitle)}</span>
-      </div>
+      </span>
     `;
     
     item.addEventListener("click", () => selectAutocompleteItem(res));
@@ -787,6 +745,7 @@ function displayAutocompleteResults(results) {
 async function selectAutocompleteItem(res) {
   DOM.autocompleteDropdown.style.display = "none";
   DOM.watchSearchInput.value = res.title;
+  DOM.watchBrand.focus(); // the chosen button is gone now
   
   const w = res.data;
   DOM.watchBrand.value = w.brand || "";
@@ -830,6 +789,7 @@ function renderWatches() {
   });
 
   // 3. Clear container
+  const focused = cardButton(document.activeElement);
   DOM.watchesContainer.innerHTML = "";
   
   if (filtered.length === 0) {
@@ -862,7 +822,7 @@ function renderWatches() {
       <div class="card-content">
         <div class="card-header-info">
           <span class="card-brand">${escapeHtml(watch.brand)}</span>
-          <h3 class="card-model">${escapeHtml(watch.model)}</h3>
+          <h3 class="card-model"><button type="button" class="card-open">${escapeHtml(watch.model)}</button></h3>
           <span class="card-ref">${watch.ref ? "Ref. " + escapeHtml(watch.ref) : "&nbsp;"}</span>
         </div>
         
@@ -896,10 +856,10 @@ function renderWatches() {
         <div class="card-footer">
           <span class="card-price">$${formatCurrency(watch.price)}</span>
           <div class="card-actions admin-only">
-            <button class="btn-icon btn-card-edit" title="Edit Specs" data-id="${escapeHtml(watch.id)}">
+            <button class="btn-icon btn-card-edit" title="Edit Specs" aria-label="Edit ${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}">
               <i data-lucide="edit-2" style="width:14px;height:14px;"></i>
             </button>
-            <button class="btn-icon delete btn-card-delete" title="Remove" data-id="${escapeHtml(watch.id)}">
+            <button class="btn-icon delete btn-card-delete" title="Remove" aria-label="Remove ${escapeHtml(watch.brand)} ${escapeHtml(watch.model)}">
               <i data-lucide="trash-2" style="width:14px;height:14px;"></i>
             </button>
           </div>
@@ -907,9 +867,9 @@ function renderWatches() {
       </div>
     `;
 
-    // Direct inspect binding on card background click, bypassing buttons
+    // A click anywhere on the card opens it. Keyboards use the name, which is a button.
     card.addEventListener("click", (e) => {
-      if (!e.target.closest(".card-actions") && !e.target.closest("button")) {
+      if (!e.target.closest(".card-actions")) {
         inspectWatch(watch.id);
       }
     });
@@ -936,9 +896,21 @@ function renderWatches() {
 
   // Init newly added Lucide icons
   createIcons();
+  focusCardButton(focused);
   
   // Refresh header stats counters
   updateStatsBar();
+}
+
+// Cards are rebuilt on every change, so remember a focused button by its watch, not by its element.
+function cardButton(element) {
+  const card = element?.closest?.(".watch-card[data-id]");
+  const type = [".card-open", ".btn-card-edit", ".btn-card-delete"].find(selector => element?.matches?.(selector));
+  return card && type ? { id: card.dataset.id, type } : null;
+}
+
+function focusCardButton(target) {
+  if (target) DOM.watchesContainer.querySelector(`.watch-card[data-id="${CSS.escape(target.id)}"] ${target.type}`)?.focus();
 }
 
 function showEmptyState(query) {
@@ -1015,8 +987,7 @@ function openWatchModal(watchId = null) {
     updateImagePreview("");
   }
   
-  DOM.modalWatch.classList.add("active");
-  DOM.watchSearchInput.focus();
+  openModal(DOM.modalWatch, DOM.watchSearchInput);
 }
 
 function handleSaveWatch(e) {
@@ -1153,7 +1124,7 @@ function inspectWatch(watchId) {
     deleteWatch(watch.id);
   };
 
-  DOM.modalInspect.classList.add("active");
+  openModal(DOM.modalInspect);
 }
 
 function loadDemoCollection() {
@@ -1182,6 +1153,8 @@ function setupEventListeners() {
       if (e.target === modal) closeModal(modal);
     });
   });
+
+  document.addEventListener("keydown", handleEscape);
 
   // Watch Form save
   DOM.watchForm.onsubmit = handleSaveWatch;
@@ -1263,11 +1236,37 @@ function openSettingsModal() {
   const count = (old?.watches || []).filter(w => w.id).length;
   DOM.btnImportDevice.hidden = DOM.importDeviceInfo.hidden = count === 0;
   DOM.importDeviceInfo.textContent = `The old version left ${count} watches in this browser, last changed ${new Date(old?.lastUpdated || 0).toLocaleString()}.`;
-  DOM.modalSettings.classList.add("active");
+  openModal(DOM.modalSettings);
+}
+
+let modalOpener = null; // where focus returns once the window closes
+
+function openModal(modalElement, focusTarget = modalElement.querySelector(".modal-container")) {
+  if (modalElement.classList.contains("active")) return; // only its contents were refreshed
+  modalOpener = { element: document.activeElement, card: cardButton(document.activeElement) };
+  modalElement.classList.add("active");
+  DOM.appLayout.inert = true; // keeps Tab and screen readers inside the window
+  focusTarget.focus();
 }
 
 function closeModal(modalElement) {
+  if (!modalElement.classList.contains("active")) return;
   modalElement.classList.remove("active");
+  DOM.appLayout.inert = false;
+  if (modalOpener?.element?.isConnected) modalOpener.element.focus();
+  else focusCardButton(modalOpener?.card);
+  modalOpener = null;
+}
+
+function handleEscape(e) {
+  if (e.key !== "Escape") return;
+  if (DOM.autocompleteDropdown.style.display === "block") {
+    DOM.autocompleteDropdown.style.display = "none";
+    DOM.watchSearchInput.focus();
+    return;
+  }
+  const open = document.querySelector(".modal-backdrop.active");
+  if (open) closeModal(open);
 }
 
 // 12. Helper Utilities

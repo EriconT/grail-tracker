@@ -10,12 +10,12 @@
   <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:ital,opsz,wght@0,6..96,400..900;1,6..96,400..900&family=Cinzel:wght@400;600;700;800;900&family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
   <link rel="modulepreload" href="vendor/firebase.js">
   <link rel="modulepreload" href="vendor/lucide.js">
-  <link rel="icon" type="image/png" href="favicon.png?v=1.1.2">
-  <link rel="apple-touch-icon" href="favicon.png?v=1.1.2">
+  <link rel="icon" type="image/png" href="favicon.png?v=2.1.0">
+  <link rel="apple-touch-icon" href="favicon.png?v=2.1.0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Grail Tracker">
-  <link rel="stylesheet" href="style.css?v=2.0.0">
+  <link rel="stylesheet" href="style.css?v=2.1.0">
 </head>
 <body>
 
@@ -25,7 +25,7 @@
     <!-- Top Header -->
     <header class="app-header">
       <div class="header-logo">
-        <img src="favicon.png?v=1.1.2" alt="Grail Tracker Logo" class="logo-icon">
+        <img src="favicon.png?v=2.1.0" alt="Grail Tracker Logo" class="logo-icon">
         <h1>Grail <span class="accent-text">Tracker</span></h1>
       </div>
       
@@ -70,7 +70,7 @@
               <i data-lucide="plus"></i>
               <span>Add Watch</span>
             </button>
-            <button id="btn-settings" class="btn btn-secondary" title="Account & Settings">
+            <button id="btn-settings" class="btn btn-secondary" title="Account & Settings" aria-label="Account and settings">
               <i data-lucide="settings"></i>
             </button>
           </div>
@@ -85,21 +85,20 @@
       <div class="controls-bar">
         <div class="search-box">
           <i data-lucide="search"></i>
-          <input type="text" id="search-filter" placeholder="Filter wishlist by name, brand, reference...">
+          <input type="text" id="search-filter" aria-label="Filter watches" placeholder="Filter wishlist by name, brand, reference...">
         </div>
         <div class="filter-actions">
-          <select id="sort-by">
-
+          <select id="sort-by" aria-label="Sort watches">
             <option value="price-asc">Price: Low to High</option>
             <option value="price-desc">Price: High to Low</option>
             <option value="brand-asc">Brand: A to Z</option>
             <option value="date-added">Date Added</option>
           </select>
           <div class="view-toggles">
-            <button id="view-grid" class="btn-icon active" title="Grid View">
+            <button id="view-grid" class="btn-icon active" title="Grid View" aria-label="Grid view">
               <i data-lucide="layout-grid"></i>
             </button>
-            <button id="view-list" class="btn-icon" title="List View">
+            <button id="view-list" class="btn-icon" title="List View" aria-label="List view">
               <i data-lucide="list"></i>
             </button>
           </div>
@@ -163,10 +162,10 @@
 
   <!-- Add/Edit Watch Modal -->
   <div class="modal-backdrop" id="modal-watch">
-    <div class="modal-container">
+    <div class="modal-container" role="dialog" aria-modal="true" aria-labelledby="modal-watch-title" tabindex="-1">
       <div class="modal-header">
         <h2 id="modal-watch-title">Add Dream Watch</h2>
-        <button class="btn-close-modal" id="btn-close-watch-modal">
+        <button class="btn-close-modal" aria-label="Close" id="btn-close-watch-modal">
           <i data-lucide="x"></i>
         </button>
       </div>
@@ -289,10 +288,10 @@
 
   <!-- Settings & Sync Modal -->
   <div class="modal-backdrop" id="modal-settings">
-    <div class="modal-container">
+    <div class="modal-container" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title" tabindex="-1">
       <div class="modal-header">
-        <h2>Account & Settings</h2>
-        <button class="btn-close-modal" id="btn-close-settings-modal">
+        <h2 id="modal-settings-title">Account & Settings</h2>
+        <button class="btn-close-modal" aria-label="Close" id="btn-close-settings-modal">
           <i data-lucide="x"></i>
         </button>
       </div>
@@ -349,7 +348,7 @@
             </button>
             <label for="import-json-file" class="btn btn-outline btn-file-label">
               <i data-lucide="upload"></i> Import JSON Backup
-              <input type="file" id="import-json-file" accept=".json" style="display: none;">
+              <input type="file" id="import-json-file" accept=".json" class="visually-hidden">
             </label>
             <button id="btn-import-device" class="btn btn-outline" hidden>
               <i data-lucide="hard-drive"></i> Import from This Browser
@@ -386,14 +385,14 @@
 
   <!-- Watch Inspect/Details Drawer Modal -->
   <div class="modal-backdrop" id="modal-inspect">
-    <div class="modal-container inspect-container">
+    <div class="modal-container inspect-container" role="dialog" aria-modal="true" aria-labelledby="inspect-model" tabindex="-1">
       <div class="modal-header">
         <div class="inspect-title-group">
           <span class="inspect-brand" id="inspect-brand">Omega</span>
           <h2 id="inspect-model">Speedmaster Moonwatch</h2>
           <span class="inspect-ref" id="inspect-ref">Ref. 310.30.42.50.01.002</span>
         </div>
-        <button class="btn-close-modal" id="btn-close-inspect">
+        <button class="btn-close-modal" aria-label="Close" id="btn-close-inspect">
           <i data-lucide="x"></i>
         </button>
       </div>
@@ -475,12 +474,12 @@
   </div>
 
   <!-- Toast Notification Container -->
-  <div class="toast-container" id="toast-container">
+  <div class="toast-container" id="toast-container" role="status" aria-live="polite">
     <!-- Toast elements will slide in here dynamically -->
   </div>
 
   <!-- App Script Entry -->
-  <script type="module" src="app.js?v=2.0.0"></script>
+  <script type="module" src="app.js?v=2.1.0"></script>
   <script>
     // Kept apart from app.js so that updates still arrive if app.js itself ever breaks.
     if ('serviceWorker' in navigator) {
